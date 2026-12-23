@@ -33,9 +33,15 @@ FUEL_SPREAD = {
 MOISTURE = {"dry": 1.35, "normal": 1.0, "wet": 0.55}
 
 
-def simulate(scene, steps=40, moisture="normal", wind_speed=5.0, wind_dir=225.0,
-             ignitions=None, seed=0):
-    """wind_dir in degrees clockwise from north; wind_speed in m/s."""
+def simulate(scene, steps=180, step_seconds=10, moisture="normal", wind_speed=5.0,
+             wind_dir=225.0, ignitions=None, seed=0):
+    """wind_dir in degrees clockwise from north; wind_speed in m/s.
+
+    One step is one fire-front advance of about one pixel, so the front travels roughly
+    mpp / step_seconds metres per second. At 0.33 m and 10 s that is 2 m/min, the right
+    order for a surface fire in light fuel. The step is a modelling choice, not a
+    measurement, and the report should say so.
+    """
     rng = np.random.default_rng(seed)
     fuel = scene.fuel
     spread = np.zeros_like(fuel, np.float32)
@@ -90,6 +96,9 @@ def simulate(scene, steps=40, moisture="normal", wind_speed=5.0, wind_dir=225.0,
     buildings = scene.building > 0
     return {
         "steps_run": len(history) + 1,
+        "step_seconds": step_seconds,
+        "simulated_minutes": round((len(history) + 1) * step_seconds / 60.0, 1),
+        "front_speed_m_per_min": round(scene.mpp / step_seconds * 60.0, 2),
         "moisture": moisture,
         "wind_speed_ms": wind_speed,
         "wind_dir_deg": wind_dir,
@@ -116,7 +125,8 @@ def main():
     ap.add_argument("scene")
     ap.add_argument("photo")
     ap.add_argument("out")
-    ap.add_argument("--steps", type=int, default=40)
+    ap.add_argument("--steps", type=int, default=180)
+    ap.add_argument("--step-seconds", type=int, default=10)
     ap.add_argument("--moisture", default="normal", choices=list(MOISTURE))
     ap.add_argument("--wind-speed", type=float, default=5.0)
     ap.add_argument("--wind-dir", type=float, default=225.0)
@@ -124,12 +134,14 @@ def main():
 
     scene = Scene.load(args.scene)
     photo = np.array(Image.open(args.photo).convert("RGB"))
-    stats, burned = simulate(scene, args.steps, args.moisture, args.wind_speed, args.wind_dir)
+    stats, burned = simulate(scene, args.steps, args.step_seconds, args.moisture,
+                             args.wind_speed, args.wind_dir)
     if burned is None:
         raise SystemExit(stats["error"])
     render(scene, photo, burned, args.out,
            f"fire {args.moisture}  wind {args.wind_speed:g} m/s from {args.wind_dir:g} deg  "
-           f"burned {stats['burned_pct']}%  buildings {stats['building_pixels_burned_pct']}%")
+           f"{stats['simulated_minutes']:g} min  burned {stats['burned_pct']}%  "
+           f"buildings {stats['building_pixels_burned_pct']}%")
     print(json.dumps(stats, indent=1))
 
 

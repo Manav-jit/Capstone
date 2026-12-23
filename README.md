@@ -20,7 +20,8 @@ wind speed and direction, fuel moisture. A hidden default would be a lie about t
 | Bare earth (ground with buildings removed) | working, measured. 0.44 m median where ground is visible |
 | Flood at three water levels | working, measured |
 | Evacuation routing | working on the extracted road graph, with routes drawn and the flood cutting edges |
-| Fire, wind | not started |
+| Fire | working. Cellular spread over the estimated fuel classes, measured on one scene |
+| Wind | working. Vortex field and a damage curve on estimated height and roof area |
 | Fuel classes | rules, not a trained model: building and road masks, canopy from height, colour for open ground |
 | Six-class segmenter | training script and pre-registered protocol in `training/`. Pipeline verified on CPU; the real run needs a GPU and has not been done |
 | Viewer wired to the scene file | not started. The API returns the scene, the viewer still reads the old grid |
@@ -92,6 +93,8 @@ backend/
     stub.py              loads a saved scene, prints bounds and scale
     flood.py             flood depth at a water level
     evac.py              road graph, route polylines, flood cutting edges
+    fire.py              cellular spread over fuel classes
+    wind.py              vortex field and building damage classes
 frontend/                React + Three.js viewer, fly-through, walk mode, GLB export
 evaluation/              the scripts that produced every number above
 docs/                    phase write-ups with the measurements and the caveats
@@ -136,9 +139,16 @@ python3 make_scene.py --image tile.png --mpp 0.33 --out scenes/tile
 python3 hazards/stub.py scenes/tile.npz
 python3 hazards/flood.py scenes/tile.npz 0.3 0.6 1.0
 python3 hazards/evac.py scenes/tile.npz tile.png routes.png --dry-out routes_dry.png
+python3 hazards/fire.py scenes/tile.npz tile.png fire.png --moisture dry --wind-speed 8
+python3 hazards/wind.py scenes/tile.npz tile.png wind.png --speed 45 --dir 225
 ```
 
 `make_scene.py` also accepts a GAMUS tile directly (`--image DC_10_20_RGB.h5`).
+
+Fire and wind on the same scene: 8.7% of the tile burned in 30 simulated minutes at 8 m/s
+with dry fuel, stopping at the road and the houses; and at 45 m/s of wind, of 41 buildings
+3 take no damage, 32 minor, 5 major and 1 is destroyed. Both are simulations and are
+labelled as such everywhere, including in the JSON they print.
 
 ## Reproducing the numbers
 

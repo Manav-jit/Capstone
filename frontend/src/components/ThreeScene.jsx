@@ -1115,7 +1115,7 @@ export default function ThreeScene({
     sosMarkers = [], fireBuildings = new Set(), fireBurnTimes = new Map(),
     evacuationActive = false, showHeatmap = false,
     activeTool = null, onSceneClick = () => {}, roadOpacity = 1, exportRef = null,
-    hazards = null
+    hazards = null, hazardCaveat = null
 }) {
     const satTex = useSatelliteTexture(rgbUrl);
     // Coherent units only when the horizontal scale is known: world units per metre.
@@ -1191,6 +1191,16 @@ export default function ThreeScene({
                 )}
                 {hazards && hazards.routes && (
                     <RouteLines routes={hazards.routes} dsmGrid={dsmGrid} toWorld={toWorld} maxH={surfaceNorm} />
+                )}
+                {hazards && hazardCaveat && (
+                    <Html position={[0, surfaceNorm * 1.6 + 260, -WORLD_SCALE * 0.42]} center distanceFactor={undefined} zIndexRange={[10, 0]}>
+                        <div style={{
+                            background: 'rgba(254, 243, 199, 0.95)', border: '2px solid #f59e0b',
+                            color: '#7c2d12', fontWeight: 700, fontSize: '13px', lineHeight: 1.3,
+                            padding: '6px 10px', borderRadius: '6px', whiteSpace: 'nowrap',
+                            fontFamily: 'ui-sans-serif, system-ui, sans-serif',
+                        }}>{hazardCaveat}</div>
+                    </Html>
                 )}
                 <ExtractedCityLayer
                     sceneObjects={showDsm && dsmGrid ? sceneObjects.filter(o => o.type !== 'building' && o.type !== 'tree') : sceneObjects}

@@ -128,7 +128,8 @@ async def predict(
                 rgb=np.array(pil_image),
                 mpp=px_x if scale_known else 1.0,
                 meta={"source_image": image.filename or "upload",
-                      "scale_known": bool(scale_known)},
+                      "scale_known": bool(scale_known),
+                      "mpp_assumed": not bool(scale_known)},
                 unit="metres_above_ground" if getattr(estimator, "metric", False) else "relative_model_units",
                 unit_status=("model height units; metres not independently verified"
                              if getattr(estimator, "metric", False)
@@ -229,9 +230,25 @@ async def hazards(payload: dict):
                 continue
             polylines.append({"points": [[round(x / w, 4), round(y / h, 4)] for x, y in p[::3]],
                               "minutes": r["minutes"]})
+        # What these numbers are, in the payload itself, so a consumer cannot present a
+        # scenario as a measurement by accident.
+        assumed_scale = bool(scene.meta.get("mpp_assumed", False))
+        metric_status = {
+            "vertical": ("estimated above-ground height in model units; measured at 7.87 m RMSE "
+                         "over 99 held-out GAMUS tiles, so a 0.6 m level is far inside that error"),
+            "horizontal": ("assumed 1.0 m/px: no metres per pixel was supplied"
+                           if assumed_scale else "metres per pixel supplied by the user, unverified"),
+            "level_is": "a scenario applied to estimated heights, not a measured water level",
+            "areas_and_times_meaningful": not assumed_scale,
+            "caveat": ("Scenario only. The water level is applied to estimated heights whose error is "
+                       "metres, and " + ("the pixel size was assumed, so areas, distances and travel "
+                       "times in this response mean nothing." if assumed_scale else
+                       "the pixel size is user-supplied and unverified.")),
+        }
         return JSONResponse(content={
             "scene_id": scene_id,
             "level_m": level,
+            "metric_status": metric_status,
             "grid": {"width": int(dw), "height": int(dh), "values": np.round(depth_small, 2).tolist()},
             "flood": flood_report(scene, depth, level),
             "routes": polylines,

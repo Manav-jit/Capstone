@@ -114,40 +114,82 @@ function DsmTerrain({ grid, satTex, toWorld, maxH }) {
     );
 }
 
+/* Frame the scene from outside and above when it loads, so the first thing on screen is
+   the town rather than the inside of a hill. The flythrough path is sized in world units
+   and the terrain is vertically exaggerated, so a fixed camera height ends up underground;
+   this scales with the scene instead. Controls are untouched once the user grabs them. */
+function FrameCamera({ enabled, surfaceTop }) {
+    const { camera, controls } = useThree();
+    useEffect(() => {
+        if (!enabled) return;
+        const h = Math.max(260, surfaceTop * 1.5);
+        camera.position.set(760, h + 320, 900);
+        const target = [0, surfaceTop * 0.2, 0];
+        camera.lookAt(target[0], target[1], target[2]);
+        if (controls && controls.target) {
+            controls.target.set(target[0], target[1], target[2]);
+            controls.update();
+        }
+    }, [enabled, surfaceTop, camera, controls]);
+    return null;
+}
+
 /* ═══════════════════════════════════════════
    Hazard layers from the scene contract (/hazards): flood depth and routes.
    Same grid and same world mapping as the terrain, so water sits on the ground
    the model estimated rather than on a plane invented by the viewer.
    ═══════════════════════════════════════════ */
 function FloodLayer({ grid, dsmGrid, level, toWorld, maxH }) {
+    // Water is a terrain-following sheet with a per-cell alpha texture, not vertex alpha:
+    // interpolating alpha across triangles that span a wet cell and a dry one drew pale
+    // sheets down every slope. The texture keeps the edge sharp and the geometry follows
+    // the ground, so the water sits in the hollows where it belongs.
+    const tex = useMemo(() => {
+        if (!grid || !grid.values) return null;
+        const w = grid.width, h = grid.height;
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        const img = ctx.createImageData(w, h);
+        for (let r = 0; r < h; r++) {
+            for (let c = 0; c < w; c++) {
+                const d = Math.max(0, grid.values[r][c] || 0);
+                const i = (r * w + c) * 4;
+                img.data[i] = 12;
+                img.data[i + 1] = 78 + Math.min(60, d * 90);
+                img.data[i + 2] = 210;
+                img.data[i + 3] = d > 0.02 ? 165 + Math.min(70, d * 110) : 0;
+            }
+        }
+        ctx.putImageData(img, 0, 0);
+        const t = new THREE.CanvasTexture(canvas);
+        t.minFilter = THREE.LinearFilter;
+        t.magFilter = THREE.LinearFilter;
+        t.needsUpdate = true;
+        return t;
+    }, [grid, level]);
+
     const geom = useMemo(() => {
         if (!grid || !grid.values) return null;
         const w = grid.width, h = grid.height;
         const g = new THREE.PlaneGeometry(WORLD_SCALE, WORLD_SCALE, w - 1, h - 1);
         const pos = g.attributes.position;
-        const colours = new Float32Array(w * h * 4);
         const dsm = dsmGrid && dsmGrid.values ? dsmGrid.values : null;
         for (let r = 0; r < h; r++) {
             for (let c = 0; c < w; c++) {
                 const i = r * w + c;
-                const d = Math.max(0, grid.values[r][c] || 0);
                 const ground = dsm && dsm[r] ? Math.max(0, dsm[r][c] || 0) : 0;
-                pos.setZ(i, toWorld(ground + d, maxH) + 0.8);
-                const t = Math.min(1, d / Math.max(level, 0.05));
-                colours[i * 4 + 0] = 0.08 + 0.12 * t;
-                colours[i * 4 + 1] = 0.34 + 0.34 * t;
-                colours[i * 4 + 2] = 0.88;
-                colours[i * 4 + 3] = d > 0.02 ? 0.30 + 0.50 * t : 0.0;
+                pos.setZ(i, toWorld(ground, maxH) + 1.0);
             }
         }
-        g.setAttribute('color', new THREE.BufferAttribute(colours, 4));
         g.computeVertexNormals();
         return g;
-    }, [grid, dsmGrid, level, toWorld, maxH]);
-    if (!geom) return null;
+    }, [grid, dsmGrid, toWorld, maxH]);
+
+    if (!geom || !tex) return null;
     return (
         <mesh geometry={geom} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.3, 0]} renderOrder={2}>
-            <meshBasicMaterial vertexColors transparent opacity={1} depthWrite={false} side={THREE.DoubleSide} />
+            <meshBasicMaterial map={tex} transparent opacity={0.85} depthWrite={false} side={THREE.DoubleSide} />
         </mesh>
     );
 }
@@ -1189,6 +1231,7 @@ export default function ThreeScene({
                     dampingFactor={0.05}
                 />
                 <FlyCamera isFlythrough={isFlythrough} surfaceTop={surfaceTop} />
+                <FrameCamera enabled={!isFlythrough && !isFirstPerson} surfaceTop={surfaceTop} />
                 <SceneExporter exportRef={exportRef} />
                 <CameraRestore walking={isFirstPerson} surface={showDsm && !!dsmGrid} surfaceTop={surfaceTop} />
                 <WalkCamera enabled={isFirstPerson} sceneObjects={sceneObjects} metersToWorld={metersToWorld} zScale={zScale} terrain={walkTerrain} />

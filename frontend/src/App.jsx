@@ -25,7 +25,7 @@ function App() {
   const [loadingProgress, setLoadingProgress] = useState(0);
 
   // Dashboard toggles
-  const [isFlythrough, setIsFlythrough] = useState(true);
+  const [isFlythrough, setIsFlythrough] = useState(false);  // open on a framed orbit view, not inside the terrain
   const [isFirstPerson, setIsFirstPerson] = useState(false);
   const [showDsm, setShowDsm] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);   // narrow screens only: collapsed by default so the scene stays visible

@@ -21,7 +21,8 @@ wind speed and direction, fuel moisture. A hidden default would be a lie about t
 | Flood at three water levels | working, measured |
 | Evacuation routing | working on the extracted road graph, with routes drawn and the flood cutting edges |
 | Fire, wind | not started |
-| Fuel classes | rules, not a trained model: building and road masks, canopy from height, colour for open ground. A six-class segmenter would replace it |
+| Fuel classes | rules, not a trained model: building and road masks, canopy from height, colour for open ground |
+| Six-class segmenter | training script and pre-registered protocol in `training/`. Pipeline verified on CPU; the real run needs a GPU and has not been done |
 | Viewer wired to the scene file | not started. The API returns the scene, the viewer still reads the old grid |
 
 The full plan, in ten phases with a definition of done for each, is the project document
@@ -94,7 +95,7 @@ backend/
 frontend/                React + Three.js viewer, fly-through, walk mode, GLB export
 evaluation/              the scripts that produced every number above
 docs/                    phase write-ups with the measurements and the caveats
-training/                the pre-registered protocols and training scripts from SIH26
+training/                pre-registered protocols and training scripts (SIH26, plus the six-class segmenter)
 scratch/                 one-off SIH26 scripts, kept for reference, not part of the pipeline
 ```
 

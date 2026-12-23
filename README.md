@@ -19,7 +19,7 @@ wind speed and direction, fuel moisture. A hidden default would be a lie about t
 | The scene file every hazard reads | working. Six fields, one `.npz` + GeoTIFF |
 | Bare earth (ground with buildings removed) | working, measured. 0.44 m median where ground is visible |
 | Flood at three water levels | working, measured |
-| Evacuation routing | prototype. Cost field and per-building times, no drawn routes yet |
+| Evacuation routing | working on the extracted road graph, with routes drawn and the flood cutting edges |
 | Fire, wind | not started |
 | Six-class segmenter (fuel, canopy) | not started. Currently a three-class model plus a colour guess |
 | Viewer wired to the scene file | not started. The API returns the scene, the viewer still reads the old grid |
@@ -59,9 +59,19 @@ Flood on one 338 x 338 m scene at 0.33 m, edge-connected fill of the estimated g
 | 0.6 m | 19.1% | 14.3% | 53.5% |
 | 1.0 m | 26.8% | 26.7% | 60.6% |
 
-Evacuation prototype on the same scene, walking-time cost surface with the 0.5 m flood
-cutting edges: 41 buildings, none without a route, median 3.2 minutes to the scene edge,
-p90 6.9, max 8.4.
+Evacuation on the same scene, routes on the extracted road graph (1,644 m of road, 192
+nodes, 98 segments), 41 buildings:
+
+| water level | buildings with a route | median | p90 |
+|---|---|---|---|
+| dry | 41 / 41 | 2.89 min | 6.35 min |
+| 0.3 m | 41 / 41 | 5.28 min | 7.43 min |
+| 0.6 m | 10 / 41 | 0.93 min | 1.98 min |
+
+At 0.3 m nothing is cut, everything is slower: 28 of 41 routes get worse, by 1.18 min on
+average. At 0.6 m the town is effectively cut off, because the walk from the door to the
+road crosses low ground. Medians are over the buildings that still have a route, so the
+column that matters is the second one.
 
 ## Layout
 
@@ -77,7 +87,7 @@ backend/
   hazards/
     stub.py              loads a saved scene, prints bounds and scale
     flood.py             flood depth at a water level
-    evac_prototype.py    evacuation cost field and per-building times
+    evac.py              road graph, route polylines, flood cutting edges
 frontend/                React + Three.js viewer, fly-through, walk mode, GLB export
 evaluation/              the scripts that produced every number above
 docs/                    phase write-ups with the measurements and the caveats
@@ -121,7 +131,7 @@ cd backend
 python3 make_scene.py --image tile.png --mpp 0.33 --out scenes/tile
 python3 hazards/stub.py scenes/tile.npz
 python3 hazards/flood.py scenes/tile.npz 0.3 0.6 1.0
-python3 hazards/evac_prototype.py scenes/tile.npz tile.png evac.png
+python3 hazards/evac.py scenes/tile.npz tile.png routes.png --dry-out routes_dry.png
 ```
 
 `make_scene.py` also accepts a GAMUS tile directly (`--image DC_10_20_RGB.h5`).

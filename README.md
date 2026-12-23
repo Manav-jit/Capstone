@@ -24,7 +24,7 @@ wind speed and direction, fuel moisture. A hidden default would be a lie about t
 | Wind | working. Vortex field and a damage curve on estimated height and roof area |
 | Fuel classes | rules, not a trained model: building and road masks, canopy from height, colour for open ground |
 | Six-class segmenter | training script and pre-registered protocol in `training/`. Pipeline verified on CPU; the real run needs a GPU and has not been done |
-| Viewer wired to the scene file | not started. The API returns the scene, the viewer still reads the old grid |
+| Viewer wired to the scene file | partly. The viewer can fetch flood depth and routes from `/hazards` and draws them on the terrain; the build is verified, the overlay is not yet looked at on screen |
 
 The full plan, in ten phases with a definition of done for each, is the project document
 "the order to build your 3D disaster demo".
@@ -128,7 +128,8 @@ Backend and viewer:
 
 ```bash
 cd backend && uvicorn app:app --port 8000
-cd frontend && npm install && npm run dev     # set VITE_API_URL if the backend is elsewhere
+cd frontend && npm ci && npm run dev          # npm ci, not npm install: see the note below
+# set VITE_API_URL in frontend/.env if the backend is on another port
 ```
 
 Command line, which is how the hazards are run:

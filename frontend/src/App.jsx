@@ -56,6 +56,9 @@ function App() {
   const [showBriefing, setShowBriefing] = useState(false);
 
   const [sceneObjects, setSceneObjects] = useState([]);
+  const [sceneId, setSceneId] = useState(null);
+  const [hazards, setHazards] = useState(null);
+  const [hazardLevel, setHazardLevel] = useState(0.6);
   const fireTimerRef = useRef(null);
   const bldgs = useRef([]);
 
@@ -204,6 +207,8 @@ function App() {
 
       const data = await response.json();
       setSceneObjects(data.lod1_objects || []);
+      setSceneId(data.scene && data.scene.id ? data.scene.id : null);
+      setHazards(null);
       setDsmGrid(data.dsm_grid || null);
       setScaleMeta(data.scale || null);
       if (data.preview_png) setRgbUrl(data.preview_png);
@@ -224,6 +229,31 @@ function App() {
       setAppState('idle');
     }
   };
+
+  // ═══ Hazards from the saved scene (flood depth + routes) ═══
+  // The viewer draws what the hazard modules compute on the .npz the backend wrote,
+  // not a second simulation of its own.
+  const loadHazards = useCallback(async (level = hazardLevel) => {
+    if (!sceneId) {
+      toast.error('No saved scene for this image. Re-run the upload with the backend running.');
+      return;
+    }
+    const apiBase = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+    try {
+      const r = await fetch(`${apiBase}/hazards`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scene_id: sceneId, level }),
+      });
+      if (!r.ok) throw new Error((await r.json()).error || 'hazard request failed');
+      const data = await r.json();
+      setHazards(data);
+      setShowDsm(true);
+      toast.success(`Flood at ${level} m: ${data.flood.flooded_pct}% wet, ${data.routes.length} routes`);
+    } catch (err) {
+      toast.error(`Hazards failed: ${err.message}`);
+    }
+  }, [sceneId, hazardLevel]);
 
   // ═══ Reference validation ═══
   const runValidation = async (refFile) => {
@@ -374,6 +404,7 @@ function App() {
             activeTool={activeTool}
             onSceneClick={handleSceneClick}
             exportRef={glbExportRef}
+            hazards={hazards}
           />
         </ErrorBoundary>
       </div>
@@ -402,6 +433,22 @@ function App() {
           {showDsm && isFirstPerson && (<div className="data-badge" title={WALK_DSM_NOTE}>Surface walk: follows the model surface, blocked by steep faces and footprints</div>)}
           {absDsm && !absDsm.error && (<div className="data-badge" title={absDsm.note}>Ground anchor in metres; absolute surface experimental (export band 4, unverified)</div>)}
           <button onClick={() => setInfoOpen(!infoOpen)} aria-expanded={infoOpen} className={`lg:hidden glass-button px-2.5 lg:px-4 py-1.5 lg:py-2 rounded-lg text-[11px] lg:text-xs font-semibold ${infoOpen ? 'active' : ''}`}>{infoOpen ? 'HIDE INFO' : 'INFO AND WARNINGS'}</button>
+          {appState === 'ready' && (
+            <div className="flex items-center gap-1">
+              <input
+                type="range" min="0.1" max="2" step="0.1" value={hazardLevel}
+                onChange={(e) => setHazardLevel(parseFloat(e.target.value))}
+                className="w-16 lg:w-24" title="Water level in metres above the estimated ground"
+              />
+              <button
+                onClick={() => loadHazards(hazardLevel)}
+                className={`glass-button px-2.5 lg:px-4 py-1.5 lg:py-2 rounded-lg text-[11px] lg:text-xs font-semibold ${hazards ? 'active' : ''}`}
+                title="Flood depth and evacuation routes computed on the saved scene, drawn on the 3D terrain. A what-if, not a forecast."
+              >
+                {hazards ? `FLOOD ${hazardLevel.toFixed(1)} m` : `SHOW FLOOD ${hazardLevel.toFixed(1)} m`}
+              </button>
+            </div>
+          )}
           <button onClick={() => { setIsFirstPerson(false); setShowDsm(!showDsm); }} className={`glass-button px-2.5 lg:px-4 py-1.5 lg:py-2 rounded-lg text-[11px] lg:text-xs font-semibold flex items-center gap-2 ${showDsm ? 'active' : ''}`}>
             {showDsm ? 'BUILDING BLOCKS' : 'TEXTURED DSM'}
           </button>

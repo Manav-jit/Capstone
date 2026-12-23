@@ -115,6 +115,59 @@ function DsmTerrain({ grid, satTex, toWorld, maxH }) {
 }
 
 /* ═══════════════════════════════════════════
+   Hazard layers from the scene contract (/hazards): flood depth and routes.
+   Same grid and same world mapping as the terrain, so water sits on the ground
+   the model estimated rather than on a plane invented by the viewer.
+   ═══════════════════════════════════════════ */
+function FloodLayer({ grid, dsmGrid, level, toWorld, maxH }) {
+    const geom = useMemo(() => {
+        if (!grid || !grid.values) return null;
+        const w = grid.width, h = grid.height;
+        const g = new THREE.PlaneGeometry(WORLD_SCALE, WORLD_SCALE, w - 1, h - 1);
+        const pos = g.attributes.position;
+        const colours = new Float32Array(w * h * 4);
+        const dsm = dsmGrid && dsmGrid.values ? dsmGrid.values : null;
+        for (let r = 0; r < h; r++) {
+            for (let c = 0; c < w; c++) {
+                const i = r * w + c;
+                const d = Math.max(0, grid.values[r][c] || 0);
+                const ground = dsm && dsm[r] ? Math.max(0, dsm[r][c] || 0) : 0;
+                pos.setZ(i, toWorld(ground + d, maxH) + 0.8);
+                const t = Math.min(1, d / Math.max(level, 0.05));
+                colours[i * 4 + 0] = 0.08 + 0.12 * t;
+                colours[i * 4 + 1] = 0.34 + 0.34 * t;
+                colours[i * 4 + 2] = 0.88;
+                colours[i * 4 + 3] = d > 0.02 ? 0.30 + 0.50 * t : 0.0;
+            }
+        }
+        g.setAttribute('color', new THREE.BufferAttribute(colours, 4));
+        g.computeVertexNormals();
+        return g;
+    }, [grid, dsmGrid, level, toWorld, maxH]);
+    if (!geom) return null;
+    return (
+        <mesh geometry={geom} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.3, 0]} renderOrder={2}>
+            <meshBasicMaterial vertexColors transparent opacity={1} depthWrite={false} side={THREE.DoubleSide} />
+        </mesh>
+    );
+}
+
+function RouteLines({ routes, dsmGrid, toWorld, maxH }) {
+    if (!routes || !routes.length) return null;
+    const dsm = dsmGrid && dsmGrid.values ? dsmGrid.values : null;
+    return routes.map((r, i) => {
+        const pts = (r.points || []).map(([u, v]) => {
+            const rr = Math.min(127, Math.max(0, Math.round(v * 127)));
+            const cc = Math.min(127, Math.max(0, Math.round(u * 127)));
+            const ground = dsm && dsm[rr] ? Math.max(0, dsm[rr][cc] || 0) : 0;
+            return [(u - 0.5) * WORLD_SCALE, toWorld(ground, maxH) + 8, (v - 0.5) * WORLD_SCALE];
+        });
+        if (pts.length < 2) return null;
+        return <Line key={`route-${i}`} points={pts} color="#22d3ee" lineWidth={3} />;
+    });
+}
+
+/* ═══════════════════════════════════════════
    First-person walk camera (WASD / arrows, drag to look, blocked by buildings)
    ═══════════════════════════════════════════ */
 const EYE_HEIGHT = 10;      // world units (about 1.7 m for a 512 px tile at ~0.33 m/px)
@@ -1016,7 +1069,8 @@ export default function ThreeScene({
     isFlythrough, isFirstPerson = false, showDsm = false, dsmGrid = null, scaleMeta = null, showGrid, activeLayer, showWireframe, displacementScale = 30,
     sosMarkers = [], fireBuildings = new Set(), fireBurnTimes = new Map(),
     evacuationActive = false, showHeatmap = false,
-    activeTool = null, onSceneClick = () => {}, roadOpacity = 1, exportRef = null
+    activeTool = null, onSceneClick = () => {}, roadOpacity = 1, exportRef = null,
+    hazards = null
 }) {
     const satTex = useSatelliteTexture(rgbUrl);
     // Coherent units only when the horizontal scale is known: world units per metre.
@@ -1085,6 +1139,13 @@ export default function ThreeScene({
                         maxH={surfaceNorm}
                         toWorld={toWorld}
                     />
+                )}
+                {hazards && hazards.grid && (
+                    <FloodLayer grid={hazards.grid} dsmGrid={dsmGrid} level={hazards.level_m || 0.6}
+                        toWorld={toWorld} maxH={surfaceNorm} />
+                )}
+                {hazards && hazards.routes && (
+                    <RouteLines routes={hazards.routes} dsmGrid={dsmGrid} toWorld={toWorld} maxH={surfaceNorm} />
                 )}
                 <ExtractedCityLayer
                     sceneObjects={showDsm && dsmGrid ? sceneObjects.filter(o => o.type !== 'building' && o.type !== 'tree') : sceneObjects}

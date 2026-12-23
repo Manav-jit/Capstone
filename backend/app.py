@@ -192,6 +192,58 @@ VALIDATION_SAMPLES = {
     }
 }
 
+@app.post("/hazards")
+async def hazards(payload: dict):
+    """Flood depth and evacuation routes for a saved scene, at a chosen water level.
+
+    Separate from /predict so an upload stays fast: the viewer asks for this when the user
+    actually wants a hazard drawn. Grids come back at 128x128 to keep the payload small;
+    the .npz on disk stays at full resolution for anything that needs it.
+    """
+    try:
+        from hazards.flood import flood_depth, report as flood_report
+        from hazards import evac as evac_mod
+        from scipy import ndimage
+
+        scene_id = payload.get("scene_id", "")
+        level = float(payload.get("level", 0.6))
+        if not scene_id or "/" in scene_id or ".." in scene_id:
+            return JSONResponse(status_code=400, content={"error": "scene_id is required"})
+        scene_dir = os.environ.get("AETHER_SCENE_DIR", os.path.join(os.path.dirname(__file__), "scenes"))
+        path = os.path.join(scene_dir, scene_id + ".npz")
+        if not os.path.exists(path):
+            return JSONResponse(status_code=404, content={"error": f"no scene {scene_id}"})
+        scene = Scene.load(path)
+
+        depth, _ = flood_depth(scene, level)
+        h, w = depth.shape
+        step = max(1, h // 128, w // 128)
+        dh, dw = h // step, w // step
+        depth_small = depth[:dh * step, :dw * step].reshape(dh, step, dw, step).max(axis=(1, 3))
+
+        stats, routes = evac_mod.routes(scene, level)
+        polylines = []
+        for r in routes:
+            p = r.get("path") or []
+            if len(p) < 2:
+                continue
+            polylines.append({"points": [[round(x / w, 4), round(y / h, 4)] for x, y in p[::3]],
+                              "minutes": r["minutes"]})
+        return JSONResponse(content={
+            "scene_id": scene_id,
+            "level_m": level,
+            "grid": {"width": int(dw), "height": int(dh), "values": np.round(depth_small, 2).tolist()},
+            "flood": flood_report(scene, depth, level),
+            "routes": polylines,
+            "route_stats": stats,
+            "note": "edge-connected fill of the estimated ground; a what-if, not a forecast",
+        })
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
 @app.post("/validate")
 async def validate(image: UploadFile = File(None), reference: UploadFile = File(None), sample: str = Form("")):
     """Compare the model height surface against a reference height map on the same pixels.

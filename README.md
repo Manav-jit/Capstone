@@ -21,7 +21,7 @@ wind speed and direction, fuel moisture. A hidden default would be a lie about t
 | Flood at three water levels | working, measured |
 | Evacuation routing | working on the extracted road graph, with routes drawn and the flood cutting edges |
 | Fire, wind | not started |
-| Six-class segmenter (fuel, canopy) | not started. Currently a three-class model plus a colour guess |
+| Fuel classes | rules, not a trained model: building and road masks, canopy from height, colour for open ground. A six-class segmenter would replace it |
 | Viewer wired to the scene file | not started. The API returns the scene, the viewer still reads the old grid |
 
 The full plan, in ten phases with a definition of done for each, is the project document
@@ -46,18 +46,21 @@ Bare earth, scored only where the label calls true open ground (8 tiles):
 | method | median error | mean error |
 |---|---|---|
 | minimum filter | 0.51 m | 3.99 m |
-| progressive opening + datum shift (shipped) | **0.44 m** | **2.67 m** |
+| progressive opening + datum shift | 0.44 m | 2.67 m |
+| **+ canopy masked out of the filter (shipped)** | **0.27 m** | **0.62 m** |
 
-Under canopy the surface is still wrong, at 10 m on average: a filter cannot find ground it
-cannot see. Detail in [docs/PHASE5_6_BARE_EARTH_FLOOD.md](docs/PHASE5_6_BARE_EARTH_FLOOD.md).
+Masking canopy out of the ground filter, using the height map itself to find anything more
+than 3 m above ground that is not a building, took the mean error from 2.67 m to 0.62 m and
+removed every open-ground pixel more than 3 m wrong. Detail in
+[docs/PHASE5_6_BARE_EARTH_FLOOD.md](docs/PHASE5_6_BARE_EARTH_FLOOD.md).
 
 Flood on one 338 x 338 m scene at 0.33 m, edge-connected fill of the estimated ground:
 
 | water level | tile flooded | buildings wet | road pixels wet |
 |---|---|---|---|
-| 0.3 m | 10.6% | 3.7% | 41.9% |
-| 0.6 m | 19.1% | 14.3% | 53.5% |
-| 1.0 m | 26.8% | 26.7% | 60.6% |
+| 0.3 m | 11.1% | 4.5% | 41.0% |
+| 0.6 m | 21.0% | 17.5% | 53.4% |
+| 1.0 m | 28.9% | 29.6% | 60.5% |
 
 Evacuation on the same scene, routes on the extracted road graph (1,644 m of road, 192
 nodes, 98 segments), 41 buildings:

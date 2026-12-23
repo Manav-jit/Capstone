@@ -99,8 +99,8 @@ class Scene:
             building = (class_arr == CLASS_BUILDING).astype(np.uint8)
             road = (class_arr == CLASS_ROAD).astype(np.uint8)
 
-        fuel = guess_fuel(class_arr, rgb, shape)
-        bare = estimate_bare_earth(height, building, road)
+        fuel = guess_fuel(class_arr, rgb, shape, height=height, building=building, road=road)
+        bare = estimate_bare_earth(height, building, road, vegetation=(fuel == FUEL_VEGETATION))
 
         m = {
             "schema": SCHEMA_NAME,
@@ -111,8 +111,8 @@ class Scene:
             "unit_status": unit_status,
             "metric": bool(unit == "metres_above_ground"),
             "scale_status": "assumed: metres per pixel supplied by the caller",
-            "bare_earth_method": "progressive morphological opening on the non-building surface, filled from nearest ground, datum set at the 5th percentile of the tile",
-            "fuel_method": "v0: segmenter classes, colour guess where the segmenter has no class",
+            "bare_earth_method": "progressive morphological opening on the surface with buildings and canopy masked out, filled from nearest ground, datum set at the 5th percentile of the tile",
+            "fuel_method": "v1: building and road masks, canopy from height above 3 m, then colour for open ground",
             "has_classes": class_arr is not None,
             "has_rgb": rgb is not None,
         }
@@ -254,12 +254,18 @@ def _match_shape(arr, shape):
     return np.array(Image.fromarray(arr.astype(np.uint8)).resize(shape[::-1], Image.Resampling.NEAREST))
 
 
-def guess_fuel(class_arr, rgb, shape):
-    """A provisional fuel map. Phase 4 replaces this with a trained classifier.
+def guess_fuel(class_arr, rgb, shape, height=None, building=None, road=None):
+    """A fuel map from what one image can actually support. Phase 4 replaces it with a
+    trained six-class segmenter; until then this is rules, and it says so.
 
-    Where the segmenter gives a class, use it. Where it only says background, split
-    by colour: green enough to be vegetation, otherwise bare. Buildings and roads are
-    built. This is deliberately crude and labelled as such in meta.fuel_method.
+    Order matters, because height is the strongest signal available:
+      1. building mask  -> built
+      2. road mask      -> bare (a road does not burn)
+      3. anything standing more than 3 m above the ground that is not a building -> tree
+         canopy. The three-class segmenter has no tree class, so without this a wooded
+         tile reads as 81% bare ground, which is what the first version did.
+      4. water: blue-dominant and flat
+      5. green at ground level -> vegetation, otherwise bare
     """
     fuel = np.full(shape, FUEL_BARE, np.uint8)
     if class_arr is not None:
@@ -269,6 +275,19 @@ def guess_fuel(class_arr, rgb, shape):
         fuel[class_arr == CLASS_WATER] = FUEL_WATER
         fuel[class_arr == CLASS_BUILDING] = FUEL_BUILT
         fuel[class_arr == CLASS_ROAD] = FUEL_BARE
+
+    built = (building > 0) if building is not None else (
+        (class_arr == CLASS_BUILDING) if class_arr is not None else np.zeros(shape, bool))
+    roads = (road > 0) if road is not None else (
+        (class_arr == CLASS_ROAD) if class_arr is not None else np.zeros(shape, bool))
+    fuel[built] = FUEL_BUILT
+    fuel[roads] = FUEL_BARE
+
+    if height is not None:
+        h = np.asarray(height, np.float32)
+        canopy = (h > 3.0) & (~built) & (~roads)
+        fuel[canopy] = FUEL_VEGETATION
+
     if rgb is not None:
         rgb = np.asarray(rgb)
         if rgb.shape[:2] != shape:
@@ -276,14 +295,16 @@ def guess_fuel(class_arr, rgb, shape):
             rgb = np.array(Image.fromarray(rgb.astype(np.uint8)).resize(shape[::-1], Image.Resampling.BILINEAR))
         r, g, b = (rgb[..., i].astype(np.float32) for i in range(3))
         green = (g - 0.5 * (r + b)) / 255.0
-        unknown = fuel == FUEL_BARE
-        if class_arr is not None:
-            unknown = unknown & (class_arr != CLASS_ROAD) & (class_arr != CLASS_GROUND)
-        fuel[unknown & (green > 0.04)] = FUEL_VEGETATION
+        blue = (b - 0.5 * (r + g)) / 255.0
+        low = np.ones(shape, bool) if height is None else (np.asarray(height, np.float32) <= 3.0)
+        open_ground = (~built) & (~roads) & low
+        fuel[open_ground & (green > 0.04)] = FUEL_VEGETATION
+        fuel[open_ground & (blue > 0.05) & (green <= 0.04)] = FUEL_WATER
     return fuel
 
 
-def estimate_bare_earth(height, building, road, ks=(5, 9, 17, 33, 65, 129), tol=0.4, datum_percentile=5.0):
+def estimate_bare_earth(height, building, road, vegetation=None,
+                        ks=(5, 9, 17, 33, 65, 129), tol=0.4, datum_percentile=5.0):
     """Ground surface: progressive morphological opening, then a datum shift.
 
     Buildings are masked out of the filter first, so a large roof cannot become ground.
@@ -306,6 +327,10 @@ def estimate_bare_earth(height, building, road, ks=(5, 9, 17, 33, 65, 129), tol=
 
     h = np.asarray(height, np.float32)
     occ = building > 0
+    # Canopy is masked out of the filter as well as buildings. Without this the opening
+    # reports the underside of the trees as ground, which measured 10 m too high.
+    if vegetation is not None:
+        occ = occ | (np.asarray(vegetation, bool) & (h > 3.0))
     cost = np.where(occ, np.inf, h)
 
     prev = None

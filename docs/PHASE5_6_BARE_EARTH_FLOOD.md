@@ -10,16 +10,22 @@ ground surface reads about zero there. 8 test tiles, 4 DC and 4 NYC.
 |---|---|---|---|---|---|
 | v0 single minimum filter (what shipped first) | 0.51 m | 3.99 m | 9.42 m | 26% | 15.1 m |
 | v1 progressive morphological opening | 0.64 m | 4.04 m | 9.21 m | 25% | 11.7 m |
-| **v1d opening + datum at the 5th percentile** | **0.44 m** | **2.67 m** | 9.05 m | **22%** | 10.2 m |
+| v1d opening + datum at the 5th percentile | 0.44 m | 2.67 m | 9.05 m | 22% | 10.2 m |
+| **v2 v1d + canopy masked out of the filter** | **0.27 m** | **0.62 m** | **2.40 m** | **0%** | n/a |
+
+v2 is what ships now. Masking canopy out of the ground filter, which the height map itself
+identifies as anything standing more than 3 m above ground that is not a building, cut the
+mean error from 2.67 m to 0.62 m and removed every open-ground pixel that was more than
+3 m wrong. One NYC tile went from 6.86 m median error to 0.19 m on that change alone.
 
 v1d is what `scene_contract.estimate_bare_earth` now does. Two things to read off it:
 
 - Where ground is visible, the surface is good: half the open-ground pixels are within
   0.44 m of truth, which is inside the height model's own noise.
-- Where canopy covers the ground, it is wrong and stays wrong: 10 m average under trees.
-  A minimum filter cannot find ground it cannot see. One tile (NYC_01643) is 7 m off even
-  after the datum fix, which is the height model failing on that scene rather than the
-  ground method.
+- Masking canopy out of the filter is the single biggest improvement so far, and it comes
+  from the height map rather than from a trained classifier. The remaining risk is the
+  opposite one: where the height model reads a roof or a hedge as 3 m of canopy, that pixel
+  stops contributing to the ground surface.
 
 The datum shift is not cosmetic. The height model reads about 3.6 m high on open ground
 (Phase 1), and a flood drawn on a surface 3 m too high under-reports water everywhere. The
@@ -36,9 +42,12 @@ DC_10_20, 1024 px at 0.33 m (338 x 338 m):
 
 | level | flooded | area | max depth | buildings wet | road pixels wet |
 |---|---|---|---|---|---|
-| 0.3 m | 10.6% | 12,130 m2 | 0.30 m | 3.7% | 41.9% |
-| 0.6 m | 19.1% | 21,761 m2 | 0.60 m | 14.3% | 53.5% |
-| 1.0 m | 26.8% | 30,641 m2 | 1.00 m | 26.7% | 60.6% |
+| 0.3 m | 11.1% | 12,627 m2 | 0.30 m | 4.5% | 41.0% |
+| 0.6 m | 21.0% | 23,920 m2 | 0.60 m | 17.5% | 53.4% |
+| 1.0 m | 28.9% | 32,982 m2 | 1.00 m | 29.6% | 60.5% |
+
+These are slightly higher than the first run because the ground surface is now lower: with
+canopy no longer counted as ground, the same water level reaches more of it.
 
 The overlay shows water pooling along the road corridor and the low ground and spreading
 with the level, which is the behaviour to expect on flat terrain. Road pixels wet runs well

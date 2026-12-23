@@ -73,7 +73,9 @@ class Scene:
     # ---------- construction ----------
 
     @classmethod
-    def build(cls, height, class_arr=None, rgb=None, mpp=1.0, meta=None):
+    def build(cls, height, class_arr=None, rgb=None, mpp=1.0, meta=None,
+              unit="metres_above_ground",
+              unit_status="model height units; metres not independently verified"):
         """Assemble a scene from the model outputs.
 
         height     float array, metres above ground (Aether's metric head output)
@@ -105,8 +107,9 @@ class Scene:
             "schema_version": SCHEMA_VERSION,
             "mpp": float(mpp),
             "shape": list(shape),
-            "unit": "metres_above_ground",
-            "unit_status": "model height units; metres not independently verified",
+            "unit": unit,
+            "unit_status": unit_status,
+            "metric": bool(unit == "metres_above_ground"),
             "scale_status": "assumed: metres per pixel supplied by the caller",
             "bare_earth_method": "progressive morphological opening on the non-building surface, filled from nearest ground, datum set at the 5th percentile of the tile",
             "fuel_method": "v0: segmenter classes, colour guess where the segmenter has no class",
@@ -215,6 +218,8 @@ class Scene:
                 problems.append(f"{name} is not binary")
         if self.fuel.size and (self.fuel.max() > FUEL_WATER):
             problems.append(f"fuel has values above {FUEL_WATER}")
+        if not self.meta.get("metric", True) and self.meta.get("unit"):
+            problems.append(f"scene is in {self.meta['unit']}, not metres: hazards cannot run on it")
         # Ground cannot be above the surface it supports, allowing for model noise.
         bad = (self.bare_earth > self.height + 3.0) & (self.building == 0)
         if bad.mean() > 0.01:
@@ -224,6 +229,8 @@ class Scene:
     def summary(self):
         h, w = self.height.shape
         return {
+            "unit": self.meta.get("unit", "unknown"),
+            "metric": bool(self.meta.get("metric", False)),
             "shape": [int(h), int(w)],
             "mpp": float(self.mpp),
             "extent_m": [float(w * self.mpp), float(h * self.mpp)],

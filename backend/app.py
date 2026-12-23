@@ -129,6 +129,10 @@ async def predict(
                 mpp=px_x if scale_known else 1.0,
                 meta={"source_image": image.filename or "upload",
                       "scale_known": bool(scale_known)},
+                unit="metres_above_ground" if getattr(estimator, "metric", False) else "relative_model_units",
+                unit_status=("model height units; metres not independently verified"
+                             if getattr(estimator, "metric", False)
+                             else "relative depth only: height weights missing, no metres anywhere"),
             )
             import time as _time
             _scene_dir = os.environ.get("AETHER_SCENE_DIR", os.path.join(os.path.dirname(__file__), "scenes"))

@@ -90,13 +90,22 @@ scratch/                 one-off SIH26 scripts, kept for reference, not part of 
 Python 3.10. Pinned versions in `backend/requirements-tested.txt`.
 
 ```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate      macOS/Linux: source .venv/bin/activate
+pip install torch torchvision          # add --index-url https://download.pytorch.org/whl/cu121 for a CUDA build
 pip install -r backend/requirements.txt
 ```
 
 The three model weight files are **not in this repo** (63 MB). Put them in `backend/`:
-`aether_height_dav2s.pt`, `aether_seg_b0.pt`, `aether_seg_b0_gamus.pt`. Without the height
-file the app falls back to relative depth and says so. The first run also downloads the
-DepthAnything-V2-Small configuration from Hugging Face, so it needs internet once.
+`aether_height_dav2s.pt`, `aether_seg_b0.pt`, `aether_seg_b0_gamus.pt`. The first run also
+downloads the DepthAnything-V2-Small configuration from Hugging Face, so it needs internet
+once.
+
+Without the height weights the API still starts and still returns a 3D view, but the depth
+is relative, not metres: the response says `relative_only`, `make_scene.py` refuses to write
+a scene, and any scene built that way is marked non-metric, fails its own check, and the
+flood refuses to run on it. Without the segmenter weights it falls back to a generic ADE20K
+model, whose road and building masks are much worse.
 
 Backend and viewer:
 

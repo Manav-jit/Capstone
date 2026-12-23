@@ -25,6 +25,11 @@ from scene_contract import Scene  # noqa: E402
 
 def flood_depth(scene, level_m):
     """Depth raster in metres for one water level, flooded from the tile edge."""
+    if not scene.meta.get("metric", True):
+        raise ValueError(
+            "this scene is in relative model units, not metres (%s). A water level means nothing "
+            "against it; run make_scene.py with the height weights present."
+            % scene.meta.get("unit", "unknown"))
     ground = scene.bare_earth
     below = ground < level_m
     if not below.any():

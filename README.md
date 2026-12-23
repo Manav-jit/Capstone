@@ -1,0 +1,161 @@
+# One image in, a 3D disaster scene out
+
+Capstone project. A single RGB aerial or satellite image goes in. Out of that image alone
+come a 3D fly-through of the buildings and roads, a flood at a water level you choose, a
+fire and a wind simulation over the same scene, and an evacuation route from every building.
+
+No dataset is a runtime input. External data (GAMUS, SpaceNet, OSM, population) is for
+training and for scoring the result, never for producing it. What the image cannot supply is
+scale and event size, so those are four numbers the user sets: metres per pixel, water level,
+wind speed and direction, fuel moisture. A hidden default would be a lie about the result.
+
+**This is a what-if tool, not a forecast.** Nothing here predicts when water will arrive.
+
+## Status
+
+| part | state |
+|---|---|
+| Height in metres from one image | working, measured. RMSE 7.87 m over 99 held-out tiles |
+| The scene file every hazard reads | working. Six fields, one `.npz` + GeoTIFF |
+| Bare earth (ground with buildings removed) | working, measured. 0.44 m median where ground is visible |
+| Flood at three water levels | working, measured |
+| Evacuation routing | prototype. Cost field and per-building times, no drawn routes yet |
+| Fire, wind | not started |
+| Six-class segmenter (fuel, canopy) | not started. Currently a three-class model plus a colour guess |
+| Viewer wired to the scene file | not started. The API returns the scene, the viewer still reads the old grid |
+
+The full plan, in ten phases with a definition of done for each, is the project document
+"the order to build your 3D disaster demo".
+
+## The numbers
+
+Height, against GAMUS above-ground height on 99 test tiles the model never trained on
+(40 Washington DC, 59 New York City), 95.9 M pixels:
+
+| set | RMSE | MAE | bias | Pearson r |
+|---|---|---|---|---|
+| all 99 tiles | 7.87 m | 4.96 m | +2.63 m | 0.650 |
+| DC | 5.90 m | 3.58 m | +0.24 m | 0.790 |
+| NYC | 9.04 m | 5.95 m | +4.34 m | 0.591 |
+
+Over 30 m reference height the model is 11.4 m low with a negative correlation: it ranks
+towers worse than a constant. Detail in [docs/PHASE1_BASELINE.md](docs/PHASE1_BASELINE.md).
+
+Bare earth, scored only where the label calls true open ground (8 tiles):
+
+| method | median error | mean error |
+|---|---|---|
+| minimum filter | 0.51 m | 3.99 m |
+| progressive opening + datum shift (shipped) | **0.44 m** | **2.67 m** |
+
+Under canopy the surface is still wrong, at 10 m on average: a filter cannot find ground it
+cannot see. Detail in [docs/PHASE5_6_BARE_EARTH_FLOOD.md](docs/PHASE5_6_BARE_EARTH_FLOOD.md).
+
+Flood on one 338 x 338 m scene at 0.33 m, edge-connected fill of the estimated ground:
+
+| water level | tile flooded | buildings wet | road pixels wet |
+|---|---|---|---|
+| 0.3 m | 10.6% | 3.7% | 41.9% |
+| 0.6 m | 19.1% | 14.3% | 53.5% |
+| 1.0 m | 26.8% | 26.7% | 60.6% |
+
+Evacuation prototype on the same scene, walking-time cost surface with the 0.5 m flood
+cutting edges: 41 buildings, none without a route, median 3.2 minutes to the scene edge,
+p90 6.9, max 8.4.
+
+## Layout
+
+```
+backend/
+  app.py                 FastAPI: /predict, /validate, /predict_geotiff
+  depth_model.py         height model wrapper (DepthAnything-V2-Small fine-tune)
+  segmentation_model.py  road/building segmenter (SegFormer-B0 fine-tune)
+  vectorizer.py          LoD1 extrusion from masks + heights
+  calibration.py         ground anchors, GCP screening
+  scene_contract.py      THE scene file: six fields, save/load/check, GeoTIFF
+  make_scene.py          one image in, one scene file out
+  hazards/
+    stub.py              loads a saved scene, prints bounds and scale
+    flood.py             flood depth at a water level
+    evac_prototype.py    evacuation cost field and per-building times
+frontend/                React + Three.js viewer, fly-through, walk mode, GLB export
+evaluation/              the scripts that produced every number above
+docs/                    phase write-ups with the measurements and the caveats
+training/                the pre-registered protocols and training scripts from SIH26
+scratch/                 one-off SIH26 scripts, kept for reference, not part of the pipeline
+```
+
+## Running it
+
+Python 3.10. Pinned versions in `backend/requirements-tested.txt`.
+
+```bash
+pip install -r backend/requirements.txt
+```
+
+The three model weight files are **not in this repo** (63 MB). Put them in `backend/`:
+`aether_height_dav2s.pt`, `aether_seg_b0.pt`, `aether_seg_b0_gamus.pt`. Without the height
+file the app falls back to relative depth and says so. The first run also downloads the
+DepthAnything-V2-Small configuration from Hugging Face, so it needs internet once.
+
+Backend and viewer:
+
+```bash
+cd backend && uvicorn app:app --port 8000
+cd frontend && npm install && npm run dev     # set VITE_API_URL if the backend is elsewhere
+```
+
+Command line, which is how the hazards are run:
+
+```bash
+cd backend
+python3 make_scene.py --image tile.png --mpp 0.33 --out scenes/tile
+python3 hazards/stub.py scenes/tile.npz
+python3 hazards/flood.py scenes/tile.npz 0.3 0.6 1.0
+python3 hazards/evac_prototype.py scenes/tile.npz tile.png evac.png
+```
+
+`make_scene.py` also accepts a GAMUS tile directly (`--image DC_10_20_RGB.h5`).
+
+## Reproducing the numbers
+
+```bash
+cd evaluation
+python3 fetch_tiles.py --per-city "NYC=60,DC=40"   # ~700 MB of GAMUS test tiles
+python3 eval_heights.py                            # ~2 min on one CPU core
+python3 aggregate.py                               # pooled RMSE / MAE / r by city and height band
+python3 panel.py --tiles DC_10_20,NYC_17488        # side-by-side photo | reference | model
+python3 bare_earth.py 8                            # the bare-earth comparison
+```
+
+Every figure in this README comes out of one of those scripts.
+
+## What it does not do, and says so
+
+- **Scale is supplied, not measured.** One image contains no metres. The metres-per-pixel
+  field is an assumption and the report should call it one.
+- **Indian building heights are unmeasured.** GAMUS is Washington, New York, Philadelphia.
+  A model trained there has learned American roofs and street widths.
+- **Flood edges on flat ground.** Twenty centimetres of water level moves the edge hundreds
+  of metres across Punjab-flat terrain. Three levels, never one number.
+- **Canopy is not ground.** The bare-earth surface reads about 10 m too high under trees
+  until a vegetation mask exists.
+- **A missed lane changes the route silently.** The road mask loses narrow residential
+  streets, and the evacuation graph simply lacks the edge. Draw the graph on every screenshot.
+- **Fire fuel and moisture are invisible in an image.** A green field and a dry one look the
+  same. The moisture slider stands in for what the image cannot show.
+- **Wind is a simulation.** Never call it a probability or a forecast.
+
+## Attribution
+
+Builds on the SIH26 project (`github.com/Manav-jit/SIH26`), whose inference backend, viewer,
+fly-through, walk mode and LoD1 vectorizer carry over. The report should state plainly which
+parts came from the hackathon.
+
+Models: Depth Anything V2 Small (Apache-2.0) with a fine-tune trained on NAIP + lidar scenes;
+SegFormer-B0 (NVIDIA) fine-tuned on GAMUS tiles. Data: GAMUS (EarthNets, CC BY 4.0) for
+training and evaluation; SpaceNet Mumbai for road-network checks. The bundled validation
+sample is downtown Boston NAIP imagery with a USGS 3DEP lidar reference, both public domain.
+
+Model weights are not redistributed here. Check each licence before publishing a build that
+ships them.

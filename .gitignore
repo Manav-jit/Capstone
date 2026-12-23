@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+backend/venv/
+.venv/
+
+# Environment Variables
+.env
+
+# Build outputs
+dist/
+build/
+__pycache__/
+*.pyc
+
+# IDEs and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Model weights: 63 MB, not in the repo. Copy them into backend/ before running.
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Datasets and scene outputs
+*.h5
+*.npz
+backend/scenes/
+data/
+gamus_samples/
+
+# GeoTIFF outputs. The bundled validation reference is the one exception.
+*.tif
+*.tiff
+!backend/validation_samples/*.tif
+
+# Logs
+*.log

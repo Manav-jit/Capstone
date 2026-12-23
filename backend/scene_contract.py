@@ -1,0 +1,327 @@
+"""The scene contract: the one file the model stage writes and every hazard reads.
+
+Six fields, one grid, saved together so the flood, the fire, the wind and the
+evacuation route all agree about where the ground is:
+
+    height      float32  metres above ground, same grid as the image
+    bare_earth  float32  metres above ground with buildings removed
+    building    uint8    1 where a building, else 0
+    road        uint8    1 where a road, else 0
+    fuel        uint8    one class per pixel (see FUEL)
+    mpp         float    metres per pixel
+
+An .npz holds the arrays; a JSON sidecar holds the metadata; a GeoTIFF alongside
+holds the same fields as bands for the validation panel and for QGIS.
+
+Everything downstream reads a Scene and nothing else, so a hazard can be run on a
+saved scene without re-running the models. That is the point of this file.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Optional
+
+import numpy as np
+
+SCHEMA_VERSION = 1
+SCHEMA_NAME = "aether.scene"
+
+# Fuel classes. The image-only pipeline can only guess these from the segmenter
+# plus colour, so they are deliberately few and coarse.
+FUEL_VEGETATION = 0
+FUEL_CROP = 1
+FUEL_BARE = 2
+FUEL_BUILT = 3
+FUEL_WATER = 4
+FUEL_NAMES = {
+    FUEL_VEGETATION: "vegetation",
+    FUEL_CROP: "crop",
+    FUEL_BARE: "bare",
+    FUEL_BUILT: "built",
+    FUEL_WATER: "water",
+}
+
+# Segmenter class values used by the existing backend (GAMUS class id x 30).
+CLASS_BUILDING = 90
+CLASS_ROAD = 150
+CLASS_GROUND = 30
+CLASS_LOW_VEG = 60
+CLASS_TREE = 180
+CLASS_WATER = 120
+
+BAND_DESCRIPTIONS = {
+    "height": "above-ground height, metres (model estimate, see meta.unit_status)",
+    "bare_earth": "ground surface with buildings removed, metres above the model datum",
+    "building": "1 = building",
+    "road": "1 = road",
+    "fuel": "fuel class: 0 vegetation, 1 crop, 2 bare, 3 built, 4 water",
+}
+
+
+@dataclass
+class Scene:
+    height: np.ndarray
+    bare_earth: np.ndarray
+    building: np.ndarray
+    road: np.ndarray
+    fuel: np.ndarray
+    mpp: float
+    meta: dict = field(default_factory=dict)
+
+    # ---------- construction ----------
+
+    @classmethod
+    def build(cls, height, class_arr=None, rgb=None, mpp=1.0, meta=None):
+        """Assemble a scene from the model outputs.
+
+        height     float array, metres above ground (Aether's metric head output)
+        class_arr  segmenter classes on the same grid, values as in the backend
+                   (0 background, 90 building, 150 road, 30 ground, 60 low veg,
+                   120 water, 180 tree). Optional: without it, buildings and roads
+                   come out empty and the fuel map falls back to colour only.
+        rgb        uint8 HxWx3 image, used only for the provisional fuel guess
+        mpp        metres per pixel, supplied by the user
+        """
+        height = np.asarray(height, dtype=np.float32)
+        if height.ndim != 2:
+            raise ValueError(f"height must be 2-D, got shape {height.shape}")
+        shape = height.shape
+        if class_arr is not None:
+            class_arr = _match_shape(np.asarray(class_arr), shape)
+
+        building = np.zeros(shape, np.uint8)
+        road = np.zeros(shape, np.uint8)
+        if class_arr is not None:
+            building = (class_arr == CLASS_BUILDING).astype(np.uint8)
+            road = (class_arr == CLASS_ROAD).astype(np.uint8)
+
+        fuel = guess_fuel(class_arr, rgb, shape)
+        bare = estimate_bare_earth(height, building, road)
+
+        m = {
+            "schema": SCHEMA_NAME,
+            "schema_version": SCHEMA_VERSION,
+            "mpp": float(mpp),
+            "shape": list(shape),
+            "unit": "metres_above_ground",
+            "unit_status": "model height units; metres not independently verified",
+            "scale_status": "assumed: metres per pixel supplied by the caller",
+            "bare_earth_method": "progressive morphological opening on the non-building surface, filled from nearest ground, datum set at the 5th percentile of the tile",
+            "fuel_method": "v0: segmenter classes, colour guess where the segmenter has no class",
+            "has_classes": class_arr is not None,
+            "has_rgb": rgb is not None,
+        }
+        m.update(meta or {})
+        return cls(height=height, bare_earth=bare, building=building, road=road,
+                   fuel=fuel, mpp=float(mpp), meta=m)
+
+    # ---------- persistence ----------
+
+    def save(self, path_no_ext: str, write_geotiff=True, origin=(0.0, 0.0)):
+        """Write <path>.npz + <path>.json (+ <path>.tif when rasterio is installed)."""
+        base, _ = os.path.splitext(path_no_ext)
+        np.savez_compressed(
+            base + ".npz",
+            height=self.height.astype(np.float32),
+            bare_earth=self.bare_earth.astype(np.float32),
+            building=self.building.astype(np.uint8),
+            road=self.road.astype(np.uint8),
+            fuel=self.fuel.astype(np.uint8),
+            mpp=np.float64(self.mpp),
+        )
+        meta = dict(self.meta)
+        meta.setdefault("schema", SCHEMA_NAME)
+        meta["schema_version"] = SCHEMA_VERSION
+        meta["mpp"] = float(self.mpp)
+        meta["shape"] = list(self.height.shape)
+        with open(base + ".json", "w") as f:
+            json.dump(meta, f, indent=1)
+
+        tif = None
+        if write_geotiff:
+            try:
+                tif = self.to_geotiff(base + ".tif", origin=origin)
+            except ImportError:
+                tif = None
+        return {"npz": base + ".npz", "json": base + ".json", "tif": tif}
+
+    @classmethod
+    def load(cls, path: str) -> "Scene":
+        base, ext = os.path.splitext(path)
+        npz_path = path if ext == ".npz" else base + ".npz"
+        with np.load(npz_path) as z:
+            scene = cls(
+                height=z["height"], bare_earth=z["bare_earth"],
+                building=z["building"], road=z["road"], fuel=z["fuel"],
+                mpp=float(z["mpp"]),
+            )
+        json_path = npz_path[:-4] + ".json"
+        if os.path.exists(json_path):
+            with open(json_path) as f:
+                scene.meta = json.load(f)
+        problems = scene.check()
+        if problems:
+            raise ValueError("scene failed validation: " + "; ".join(problems))
+        return scene
+
+    def to_geotiff(self, path: str, origin=(0.0, 0.0)):
+        """Five bands, same grid. Imported lazily so the .npz path needs no rasterio."""
+        import rasterio
+        from rasterio.transform import from_origin
+
+        h, w = self.height.shape
+        transform = from_origin(origin[0], origin[1], self.mpp, self.mpp)
+        bands = [
+            ("height", self.height.astype(np.float32), "float32"),
+            ("bare_earth", self.bare_earth.astype(np.float32), "float32"),
+            ("building", self.building.astype(np.uint8), "uint8"),
+            ("road", self.road.astype(np.uint8), "uint8"),
+            ("fuel", self.fuel.astype(np.uint8), "uint8"),
+        ]
+        with rasterio.open(
+            path, "w", driver="GTiff", height=h, width=w, count=len(bands),
+            dtype=bands[0][2], crs=None, transform=transform, compress="deflate",
+        ) as dst:
+            for i, (name, arr, dtype) in enumerate(bands, start=1):
+                dst.write(arr, i)
+                dst.set_band_description(i, BAND_DESCRIPTIONS[name])
+            dst.update_tags(schema=SCHEMA_NAME, schema_version=str(SCHEMA_VERSION),
+                            mpp=str(self.mpp),
+                            unit_status=self.meta.get("unit_status", ""),
+                            scale_status=self.meta.get("scale_status", ""))
+        return path
+
+    # ---------- checks ----------
+
+    def check(self):
+        """Return a list of problems. Empty means the file is self-consistent."""
+        problems = []
+        shape = self.height.shape
+        for name in ("bare_earth", "building", "road", "fuel"):
+            arr = getattr(self, name)
+            if arr.shape != shape:
+                problems.append(f"{name} shape {arr.shape} != height shape {shape}")
+        if not (self.mpp and self.mpp > 0):
+            problems.append(f"mpp must be positive, got {self.mpp}")
+        if not np.isfinite(self.height).all():
+            problems.append("height contains non-finite values")
+        if not np.isfinite(self.bare_earth).all():
+            problems.append("bare_earth contains non-finite values")
+        for name in ("building", "road"):
+            arr = getattr(self, name)
+            if arr.size and not np.isin(arr, (0, 1)).all():
+                problems.append(f"{name} is not binary")
+        if self.fuel.size and (self.fuel.max() > FUEL_WATER):
+            problems.append(f"fuel has values above {FUEL_WATER}")
+        # Ground cannot be above the surface it supports, allowing for model noise.
+        bad = (self.bare_earth > self.height + 3.0) & (self.building == 0)
+        if bad.mean() > 0.01:
+            problems.append(f"bare_earth above height on {100 * bad.mean():.1f}% of non-building pixels")
+        return problems
+
+    def summary(self):
+        h, w = self.height.shape
+        return {
+            "shape": [int(h), int(w)],
+            "mpp": float(self.mpp),
+            "extent_m": [float(w * self.mpp), float(h * self.mpp)],
+            "height_min_max": [float(self.height.min()), float(self.height.max())],
+            "bare_earth_min_max": [float(self.bare_earth.min()), float(self.bare_earth.max())],
+            "building_fraction": float(self.building.mean()),
+            "road_fraction": float(self.road.mean()),
+            "fuel_fractions": {
+                FUEL_NAMES[k]: float((self.fuel == k).mean()) for k in sorted(FUEL_NAMES)
+            },
+            "problems": self.check(),
+        }
+
+
+# ---------- helpers ----------
+
+def _match_shape(arr, shape):
+    if arr.shape == shape:
+        return arr
+    from PIL import Image
+    return np.array(Image.fromarray(arr.astype(np.uint8)).resize(shape[::-1], Image.Resampling.NEAREST))
+
+
+def guess_fuel(class_arr, rgb, shape):
+    """A provisional fuel map. Phase 4 replaces this with a trained classifier.
+
+    Where the segmenter gives a class, use it. Where it only says background, split
+    by colour: green enough to be vegetation, otherwise bare. Buildings and roads are
+    built. This is deliberately crude and labelled as such in meta.fuel_method.
+    """
+    fuel = np.full(shape, FUEL_BARE, np.uint8)
+    if class_arr is not None:
+        fuel[class_arr == CLASS_TREE] = FUEL_VEGETATION
+        fuel[class_arr == CLASS_LOW_VEG] = FUEL_VEGETATION
+        fuel[class_arr == CLASS_GROUND] = FUEL_BARE
+        fuel[class_arr == CLASS_WATER] = FUEL_WATER
+        fuel[class_arr == CLASS_BUILDING] = FUEL_BUILT
+        fuel[class_arr == CLASS_ROAD] = FUEL_BARE
+    if rgb is not None:
+        rgb = np.asarray(rgb)
+        if rgb.shape[:2] != shape:
+            from PIL import Image
+            rgb = np.array(Image.fromarray(rgb.astype(np.uint8)).resize(shape[::-1], Image.Resampling.BILINEAR))
+        r, g, b = (rgb[..., i].astype(np.float32) for i in range(3))
+        green = (g - 0.5 * (r + b)) / 255.0
+        unknown = fuel == FUEL_BARE
+        if class_arr is not None:
+            unknown = unknown & (class_arr != CLASS_ROAD) & (class_arr != CLASS_GROUND)
+        fuel[unknown & (green > 0.04)] = FUEL_VEGETATION
+    return fuel
+
+
+def estimate_bare_earth(height, building, road, ks=(5, 9, 17, 33, 65, 129), tol=0.4, datum_percentile=5.0):
+    """Ground surface: progressive morphological opening, then a datum shift.
+
+    Buildings are masked out of the filter first, so a large roof cannot become ground.
+    The opening then runs with a growing window and stops when widening stops changing
+    the surface; that removes objects narrower than the window, including roofs the mask
+    missed and tree crowns. Building pixels take the value of the nearest remaining
+    ground pixel.
+
+    The last step subtracts the tile's 5th percentile, so open ground reads about zero.
+    That matters because the height model carries a positive ground bias (measured at
+    +3.6 m on open ground in PHASE1_BASELINE.md) and a flood drawn on a surface 3 m too
+    high would under-report the water everywhere. The assumption is recorded in
+    meta.bare_earth_method: this sets a datum, it does not verify metres.
+
+    Measured on 8 GAMUS tiles, scored only where the label calls true ground:
+    median |error| 0.44 m, mean 2.67 m (the v0 minimum filter scored 0.51 / 3.99).
+    Under canopy it is still wrong: canopy sits at 10 m on average.
+    """
+    from scipy import ndimage
+
+    h = np.asarray(height, np.float32)
+    occ = building > 0
+    cost = np.where(occ, np.inf, h)
+
+    prev = None
+    cur = cost
+    for k in ks:
+        er = ndimage.minimum_filter(np.where(np.isfinite(cur), cur, np.inf), size=k, mode="nearest")
+        bad = ~np.isfinite(er)
+        if bad.all():
+            return np.zeros_like(h, np.float32)
+        if bad.any():
+            ind = ndimage.distance_transform_edt(bad, return_distances=False, return_indices=True)
+            er = er[tuple(ind)]
+        opened = ndimage.grey_dilation(er, size=k, mode="nearest")
+        cur = np.minimum(cur, np.where(np.isfinite(opened), opened, cur))
+        if prev is not None and np.nanmax(np.abs(prev - cur)) < tol:
+            break
+        prev = cur
+
+    ground = ndimage.median_filter(cur, size=5, mode="nearest")
+    if occ.any():
+        ind = ndimage.distance_transform_edt(occ, return_distances=False, return_indices=True)
+        ground = ground[tuple(ind)]
+
+    if datum_percentile is not None:
+        ground = ground - np.percentile(ground, datum_percentile)
+    return np.clip(ground, 0, None).astype(np.float32)

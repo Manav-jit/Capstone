@@ -1,0 +1,13 @@
+fastapi
+uvicorn
+python-multipart
+transformers
+torch
+torchvision
+Pillow
+numpy
+rasterio
+SRTM.py
+scipy
+opencv-python-headless
+shapely

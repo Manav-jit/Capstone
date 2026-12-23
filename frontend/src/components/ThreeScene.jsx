@@ -175,13 +175,16 @@ function FloodLayer({ grid, dsmGrid, level, toWorld, maxH }) {
         const g = new THREE.PlaneGeometry(WORLD_SCALE, WORLD_SCALE, w - 1, h - 1);
         const pos = g.attributes.position;
         const dsm = dsmGrid && dsmGrid.values ? dsmGrid.values : null;
-        for (let r = 0; r < h; r++) {
-            for (let c = 0; c < w; c++) {
-                const i = r * w + c;
-                const ground = dsm && dsm[r] ? Math.max(0, dsm[r][c] || 0) : 0;
-                pos.setZ(i, toWorld(ground, maxH) + 1.0);
-            }
+        // A water surface is level. Draping it over the terrain made it climb every
+        // exaggerated slope; a flat sheet at the water level cuts through the hills and
+        // pools in the hollows, which is what water does and what the eye expects.
+        let groundMin = 0;
+        if (dsm) {
+            const flat = dsm.flat().map(v => Math.max(0, v || 0)).sort((a, b) => a - b);
+            groundMin = flat[Math.floor(flat.length * 0.02)] || 0;
         }
+        const surfaceZ = toWorld(groundMin + level, maxH) + 0.5;
+        for (let i = 0; i < w * h; i++) pos.setZ(i, surfaceZ);
         g.computeVertexNormals();
         return g;
     }, [grid, dsmGrid, toWorld, maxH]);

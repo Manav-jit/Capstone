@@ -11,3 +11,4 @@ SRTM.py
 scipy
 opencv-python-headless
 shapely
+scikit-image

@@ -28,6 +28,11 @@ def load_image(path):
     return Image.open(path).convert("RGB")
 
 
+def scaled_mpp(orig_w, scene_w, mpp):
+    """Scale metres-per-pixel when the height model resizes the image."""
+    return float(mpp) * (orig_w / scene_w) if scene_w else float(mpp)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", required=True, help="PNG/JPG, or a GAMUS *_RGB.h5 / *_IMG.h5 tile")
@@ -37,7 +42,8 @@ def main():
     args = ap.parse_args()
 
     image = load_image(args.image)
-    print(f"image {image.size[0]}x{image.size[1]}  mpp {args.mpp}", flush=True)
+    orig_w, orig_h = image.size
+    print(f"image {orig_w}x{orig_h}  mpp {args.mpp}", flush=True)
 
     from depth_model import DepthEstimator
     from segmentation_model import SegmentationEstimator
@@ -48,6 +54,12 @@ def main():
     if height is None:
         raise SystemExit("height model produced no metric output; check the weights are present")
 
+    scene_w = height.shape[1]
+    scale_factor = (orig_w / scene_w) if scene_w else 1.0
+    scene_mpp = scaled_mpp(orig_w, scene_w, args.mpp)
+    if scale_factor != 1.0:
+        print(f"resized to {scene_w}x{height.shape[0]}  scaled mpp {scene_mpp:.4f} (x{scale_factor:.4f})", flush=True)
+
     classes = SegmentationEstimator().segment_image(image)
     print(f"classes: {np.unique(classes, return_counts=True)}", flush=True)
 
@@ -55,8 +67,11 @@ def main():
         height=height,
         class_arr=classes,
         rgb=np.array(image),
-        mpp=args.mpp,
-        meta={"source_image": os.path.basename(args.image)},
+        mpp=scene_mpp,
+        meta={"source_image": os.path.basename(args.image),
+              "mpp_orig": float(args.mpp),
+              "original_image_px": [orig_w, orig_h],
+              "resize_scale_factor": float(scale_factor)},
     )
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     paths = scene.save(args.out, write_geotiff=not args.no_geotiff)

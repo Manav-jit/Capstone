@@ -143,7 +143,7 @@ function App() {
           next.set(nearestIdx, 0);
           return next;
         });
-        toast.success('🔥 Fire ignited! Watch it spread...');
+        toast.success('Demo fire ignited (browser animation only, not backend fire model)');
       }
     }
   }, [activeTool, sosMarkers.length]);
@@ -156,7 +156,7 @@ function App() {
       setActiveTool(tool);
       setIsFlythrough(false); // Need orbit control to click
       if (tool === 'sos') toast.success('Click on the map to place SOS beacons');
-      if (tool === 'fire') toast.success('Click near a building to ignite it');
+      if (tool === 'fire') toast.success('Demo animation: click near a building to ignite (not backend fire model)');
     }
   };
 
@@ -484,10 +484,11 @@ function App() {
           onClick={() => toggleTool('sos')}
           color="red"
         />
-        {/* Fire */}
+        {/* Fire (browser-side demo animation) */}
         <ToolButton
           icon={<Flame size={18} />}
-          label="Fire"
+          label="Fire (demo)"
+          tooltip="Browser-side demo animation (radius spread only; does not run backend/hazards/fire.py)"
           active={activeTool === 'fire'}
           onClick={() => toggleTool('fire')}
           color="orange"
@@ -500,18 +501,19 @@ function App() {
           onClick={() => setShowHeatmap(!showHeatmap)}
           color="amber"
         />
-        {/* Evacuate */}
+        {/* Evacuate (browser-side demo animation) */}
         <ToolButton
           icon={<Route size={18} />}
-          label="Evac"
+          label="Evac (demo)"
+          tooltip="Browser-side demo animation from SOS markers (does not run backend/hazards/evac.py; use SHOW FLOOD for backend routes)"
           active={evacuationActive}
           onClick={() => {
             if (sosMarkers.length === 0) {
-              toast.error('Place SOS markers first to create evacuation paths');
+              toast.error('Place SOS markers first to preview demo evacuation animation');
               return;
             }
             setEvacuationActive(!evacuationActive);
-            if (!evacuationActive) toast.success('Evacuation simulation started');
+            if (!evacuationActive) toast.success('Demo evacuation animation started (browser-side; use SHOW FLOOD for backend routes)');
           }}
           color="green"
           disabled={sosMarkers.length === 0 && !evacuationActive}
@@ -547,7 +549,7 @@ function App() {
               : 'bg-orange-500 text-white shadow-orange-500/30'
           }`}>
             <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
-            {activeTool === 'sos' ? 'CLICK TO PLACE SOS BEACON' : 'CLICK NEAR BUILDING TO IGNITE'}
+            {activeTool === 'sos' ? 'CLICK TO PLACE SOS BEACON' : 'DEMO ANIMATION: CLICK NEAR BUILDING TO IGNITE (NOT BACKEND FIRE MODEL)'}
           </div>
         </div>
       )}
@@ -718,7 +720,7 @@ function App() {
 /* ═══════════════════════════════════════════
    Tool Button Component
    ═══════════════════════════════════════════ */
-function ToolButton({ icon, label, active, onClick, color = 'slate', disabled = false }) {
+function ToolButton({ icon, label, tooltip, active, onClick, color = 'slate', disabled = false }) {
   const colorMap = {
     red: { bg: 'bg-red-500', shadow: 'shadow-red-500/30', border: 'border-red-400' },
     orange: { bg: 'bg-orange-500', shadow: 'shadow-orange-500/30', border: 'border-orange-400' },
@@ -742,7 +744,7 @@ function ToolButton({ icon, label, active, onClick, color = 'slate', disabled = 
           : 'bg-white/90 backdrop-blur-sm border border-slate-200 text-slate-600 hover:bg-white hover:border-slate-300 hover:shadow-md'
         }
       `}
-      title={label}
+      title={tooltip || label}
     >
       {icon}
       {/* Tooltip */}

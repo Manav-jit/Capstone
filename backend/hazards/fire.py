@@ -53,8 +53,9 @@ def simulate(scene, steps=180, step_seconds=10, moisture="normal", wind_speed=5.
     gy, gx = np.gradient(scene.bare_earth, scene.mpp)
     slope = np.hypot(gx, gy)
 
-    # Wind: a downwind neighbour burns more readily. 1.6 at full alignment, 0.6 against.
-    wy, wx = -np.cos(np.radians(wind_dir)), np.sin(np.radians(wind_dir))
+    # Wind: wind_dir is meteorological "from" direction (deg clockwise from north).
+    # Downwind vector in image coords (+y south, +x east) is (cos(rad), -sin(rad)).
+    wy, wx = np.cos(np.radians(wind_dir)), -np.sin(np.radians(wind_dir))
     wind = min(wind_speed / 10.0, 1.0)
 
     burning = np.zeros(fuel.shape, bool)

@@ -2,12 +2,17 @@
 
     python show_scene.py out/scene.npz photo.png panel.png
 """
+import argparse
+import os
 import sys
 
 import numpy as np
 from PIL import Image, ImageDraw
 
-sys.path.insert(0, "/workspace/sih26_repo/backend")
+HERE = os.path.dirname(os.path.abspath(__file__))
+BACKEND = os.path.abspath(os.path.join(HERE, "..", "backend"))
+if BACKEND not in sys.path:
+    sys.path.insert(0, BACKEND)
 from scene_contract import Scene, FUEL_NAMES  # noqa: E402
 
 FUEL_COLOURS = {
@@ -43,8 +48,16 @@ def label(img, text, size=380):
 
 
 def main():
-    scene = Scene.load(sys.argv[1])
-    photo = np.array(Image.open(sys.argv[2]).convert("RGB"))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("scene")
+    ap.add_argument("photo")
+    ap.add_argument("out")
+    ap.add_argument("--data", default=None, help="unused; accepted for CLI consistency")
+    ap.add_argument("--weights", default=None, help="unused; accepted for CLI consistency")
+    args = ap.parse_args()
+
+    scene = Scene.load(args.scene)
+    photo = np.array(Image.open(args.photo).convert("RGB"))
     s = scene.summary()
     panels = [
         (photo, "photo"),
@@ -60,8 +73,8 @@ def main():
     out = Image.new("RGB", (imgs[0].width * 3, imgs[0].height * 2))
     for i, im in enumerate(imgs):
         out.paste(im, ((i % 3) * im.width, (i // 3) * im.height))
-    out.save(sys.argv[3])
-    print(sys.argv[3], out.size)
+    out.save(args.out)
+    print(args.out, out.size)
 
 
 if __name__ == "__main__":

@@ -318,7 +318,7 @@ def extract_features(class_img_arr, height_img_arr):
         if not is_inside_building:
             filtered_trees.append(tree)
 
-    objects = buildings + filtered_trees + roads + other
+    objects = buildings + filtered_trees + roads + grass + other
     for obj in objects:
         obj.pop('contour', None)
         obj.pop('centroid', None)

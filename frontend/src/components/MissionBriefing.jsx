@@ -83,16 +83,17 @@ export default function MissionBriefing({ sceneObjects = [], sosMarkers, fireBui
                             />
                             <Row 
                                 icon={<Flame size={12} className={fireCount > 0 ? "text-orange-500" : "text-slate-400"} />}
-                                label="Structures on Fire" 
+                                label="Structures on Fire (demo)" 
                                 value={fireCount}
                                 valueClass={fireCount > 0 ? "text-orange-600 font-bold" : ""}
                             />
                             <Row 
                                 icon={<MapPin size={12} className={evacuationActive ? "text-green-500" : "text-slate-400"} />}
-                                label="Evacuation" 
+                                label="Evacuation (demo)" 
                                 value={evacuationActive ? "ACTIVE" : "STANDBY"}
                                 valueClass={evacuationActive ? "text-green-600 font-bold" : "text-slate-500"}
                             />
+                            <p className="text-[10px] text-slate-400">Fire and evacuation toggles are browser-side demo animations, not backend hazard models.</p>
                         </div>
                     </section>
 

@@ -9,21 +9,23 @@ not building). A ground surface should read about zero there.
   v1d  v1 with the tile datum set so its 5th percentile is zero (removes the model's
        positive ground bias, which the Phase 1 baseline measured at about +3.6 m)
 """
+import argparse
 import json
 import os
 import sys
 
-import h5py
 import numpy as np
 from scipy import ndimage
 
-sys.path.insert(0, "/workspace/sih26_repo/backend")
-from scene_contract import estimate_bare_earth  # noqa: E402
-
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA = "/workspace/capstone/data/gamus"
-sys.path.insert(0, "/workspace/capstone/phase1")
-from eval_heights import WEIGHTS, load_model, predict, read_h5  # noqa: E402
+BACKEND = os.path.abspath(os.path.join(HERE, "..", "backend"))
+if BACKEND not in sys.path:
+    sys.path.insert(0, BACKEND)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from scene_contract import estimate_bare_earth  # noqa: E402
+from eval_heights import DEFAULT_DATA, DEFAULT_WEIGHTS, load_model, predict, read_h5  # noqa: E402
 
 
 def pmf(h, occ, ks=(5, 9, 17, 33, 65, 129), tol=0.4):
@@ -68,19 +70,26 @@ def score(be, ref, occ):
 
 
 def main():
-    n = int(sys.argv[1]) if len(sys.argv) > 1 else 10
-    manifest = json.load(open(os.path.join(DATA, "manifest_test.json")))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("n", nargs="?", type=int, default=10, help="number of tiles (half DC, half NYC)")
+    ap.add_argument("--data", default=DEFAULT_DATA)
+    ap.add_argument("--weights", default=DEFAULT_WEIGHTS)
+    ap.add_argument("--out", default=os.path.join(HERE, "bare_earth_experiment.json"))
+    args = ap.parse_args()
+
+    n = args.n
+    manifest = json.load(open(os.path.join(args.data, "manifest_test.json")))
     pick = [m for m in manifest if m["city"] == "DC"][: n // 2] + [m for m in manifest if m["city"] == "NYC"][: n // 2]
-    model = load_model(WEIGHTS)
+    model = load_model(args.weights)
 
     rows = []
     for item in pick:
         tile = item["tile"]
-        p = os.path.join(DATA, tile + "_RGB.h5")
+        p = os.path.join(args.data, tile + "_RGB.h5")
         if not os.path.exists(p):
-            p = os.path.join(DATA, tile + "_IMG.h5")
+            p = os.path.join(args.data, tile + "_IMG.h5")
         rgb = read_h5(p)
-        ref = read_h5(os.path.join(DATA, tile + "_AGL.h5"))
+        ref = read_h5(os.path.join(args.data, tile + "_AGL.h5"))
         h = predict(model, rgb)
         occ = h > 0  # placeholder, replaced below
         # Buildings: reuse the shipped v0 building mask proxy (model height above 2.5 m is
@@ -103,7 +112,7 @@ def main():
               f"frac>3m {np.mean([v['frac_above_3m'] for v in vals]):5.2f}  "
               f"canopy {np.nanmean([v['canopy_mean'] for v in vals]):5.2f}")
 
-    json.dump(rows, open(os.path.join(HERE, "bare_earth_experiment.json"), "w"), indent=1)
+    json.dump(rows, open(args.out, "w"), indent=1)
 
 
 if __name__ == "__main__":

@@ -14,16 +14,19 @@ report can say whether the error is a scale problem or a shape problem.
 import argparse
 import json
 import os
+import sys
 import time
 
-import h5py
 import numpy as np
 import torch
-from PIL import Image
 from transformers import AutoModelForDepthEstimation
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-WEIGHTS = os.path.join(HERE, "..", "..", "sih26", "aether_height_dav2s.pt")
+BACKEND = os.path.abspath(os.path.join(HERE, "..", "backend"))
+if BACKEND not in sys.path:
+    sys.path.insert(0, BACKEND)
+DEFAULT_WEIGHTS = os.path.join(BACKEND, "aether_height_dav2s.pt")
+DEFAULT_DATA = os.path.abspath(os.path.join(HERE, "..", "data", "gamus"))
 MEAN = np.array([0.485, 0.456, 0.406])
 STD = np.array([0.229, 0.224, 0.225])
 BANDS = [(0.0, 10.0), (10.0, 30.0), (30.0, 1e6)]
@@ -51,6 +54,7 @@ def predict(model, rgb):
 
 
 def read_h5(path):
+    import h5py
     with h5py.File(path, "r") as f:
         return f[list(f.keys())[0]][:]
 
@@ -86,7 +90,8 @@ def metrics(pred, ref, mask):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default=os.path.join(HERE, "..", "data", "gamus"))
+    ap.add_argument("--data", default=DEFAULT_DATA)
+    ap.add_argument("--weights", default=DEFAULT_WEIGHTS)
     ap.add_argument("--manifest", default=None)
     ap.add_argument("--out", default=os.path.join(HERE, "results", "heights.jsonl"))
     ap.add_argument("--limit", type=int, default=0)
@@ -95,7 +100,7 @@ def main():
     manifest = json.load(open(args.manifest or os.path.join(args.data, "manifest_test.json")))
     if args.limit:
         manifest = manifest[: args.limit]
-    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
 
     done = set()
     if os.path.exists(args.out):
@@ -105,8 +110,8 @@ def main():
             except Exception:
                 pass
 
-    print(f"loading model from {WEIGHTS}", flush=True)
-    model = load_model(WEIGHTS)
+    print(f"loading model from {args.weights}", flush=True)
+    model = load_model(args.weights)
     print("model loaded", flush=True)
 
     with open(args.out, "a") as fh:

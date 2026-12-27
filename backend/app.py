@@ -122,14 +122,22 @@ async def predict(
             _scene_height = getattr(estimator, "last_float", None)
             if _scene_height is None:
                 _scene_height = np.array(Image.open(io.BytesIO(raw_depth_bytes)).convert("L"), dtype=np.float32)
+            # depth_model.estimate_depth thumbnails images >1024 px in place; scale mpp so
+            # physical extent matches the original image resolution.
+            _scene_h, _scene_w = _scene_height.shape[:2]
+            _scale_factor = (orig_w / _scene_w) if _scene_w else 1.0
+            _scene_mpp = (px_x * _scale_factor) if scale_known else 1.0
             _scene = Scene.build(
                 height=_scene_height,
                 class_arr=class_arr if class_arr is not None else np.zeros(_scene_height.shape, np.uint8),
                 rgb=np.array(pil_image),
-                mpp=px_x if scale_known else 1.0,
+                mpp=_scene_mpp,
                 meta={"source_image": image.filename or "upload",
                       "scale_known": bool(scale_known),
-                      "mpp_assumed": not bool(scale_known)},
+                      "mpp_assumed": not bool(scale_known),
+                      "mpp_orig": px_x if scale_known else None,
+                      "original_image_px": [orig_w, orig_h],
+                      "resize_scale_factor": float(_scale_factor)},
                 unit="metres_above_ground" if getattr(estimator, "metric", False) else "relative_model_units",
                 unit_status=("model height units; metres not independently verified"
                              if getattr(estimator, "metric", False)

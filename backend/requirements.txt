@@ -12,3 +12,4 @@ scipy
 opencv-python-headless
 shapely
 scikit-image
+h5py

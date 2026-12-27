@@ -134,21 +134,23 @@ def tile_iou(pred, target, n=NUM_CLASSES):
     return out, round(float(np.mean(vals)), 3) if vals else None
 
 
-def predict_tile(model, x, crop):
+def predict_tile(model, x, crop, device=None):
     """Slide non-overlapping crop windows over the whole tile and stitch the labels."""
+    if device is None:
+        device = next(model.parameters()).device
     _, h, w = x.shape
     pred = np.zeros((h, w), np.uint8)
     for y in range(0, h, crop):
         for xx in range(0, w, crop):
             y0, y1 = y, min(y + crop, h)
             x0, x1 = xx, min(xx + crop, w)
-            patch = x[:, y0:y1, x0:x1][None]
+            patch = x[:, y0:y1, x0:x1][None].to(device)
             ph, pw = patch.shape[-2], patch.shape[-1]
             if ph < crop or pw < crop:
                 patch = F.pad(patch, (0, crop - pw, 0, crop - ph), mode="replicate")
             logits = model(pixel_values=patch).logits
             logits = F.interpolate(logits, size=(ph, pw), mode="bilinear", align_corners=False)
-            pred[y0:y1, x0:x1] = logits.argmax(1)[0].numpy()
+            pred[y0:y1, x0:x1] = logits.argmax(1)[0].cpu().numpy()
     return pred
 
 
@@ -189,7 +191,9 @@ def main():
 
     torch.manual_seed(0)
     np.random.seed(0)
-    model = build_model()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"device: {device}", flush=True)
+    model = build_model().to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr)
     ds = GamusTiles(train, crop=args.crop, augment=True)
 
@@ -199,7 +203,7 @@ def main():
 
     weight = None
     if args.class_weights == "inv":
-        weight = torch.from_numpy(class_weights(train))
+        weight = torch.from_numpy(class_weights(train)).to(device)
         print("class weights:", {CLASS_NAMES[c]: round(float(weight[c]), 2)
                                  for c in range(1, NUM_CLASSES)}, flush=True)
 
@@ -210,8 +214,8 @@ def main():
         for _ in range(args.steps_per_epoch):
             idx = np.random.randint(0, len(ds), args.batch)
             batch = [ds[i] for i in idx]
-            x = torch.stack([b[0] for b in batch])
-            y = torch.stack([b[1] for b in batch])
+            x = torch.stack([b[0] for b in batch]).to(device)
+            y = torch.stack([b[1] for b in batch]).to(device)
             out = model(pixel_values=x).logits
             out = F.interpolate(out, size=y.shape[-2:], mode="bilinear", align_corners=False)
             loss = F.cross_entropy(out, y, ignore_index=0, weight=weight)
@@ -228,7 +232,7 @@ def main():
     results = {"tiles_train": len(train), "tiles_val": len(val), "crop": args.crop,
                "batch": args.batch, "steps": step, "lr": args.lr,
                "warmup_frac": args.warmup_frac, "class_weights": args.class_weights,
-               "pretrained": PRETRAINED, "eval": args.eval,
+               "pretrained": PRETRAINED, "eval": args.eval, "device": str(device),
                "train_seconds": round(train_secs, 1),
                "seconds_per_step": round(train_secs / max(step, 1), 2)}
 
@@ -244,22 +248,24 @@ def main():
                 if args.eval == "full":
                     # the whole tile, not a centre crop
                     rgb = read_h5(v).astype(np.float32) / 255.0
-                    x = torch.from_numpy(((rgb - MEAN) / STD).transpose(2, 0, 1).copy())
+                    x_full = torch.from_numpy(((rgb - MEAN) / STD).transpose(2, 0, 1).copy())
                     tgt = read_h5(v.replace("_RGB.h5", "_CLS.h5")).astype(np.int64)
-                    pred = predict_tile(model, x, args.crop)
+                    pred = predict_tile(model, x_full, args.crop, device=device)
                     accumulate(cm, pred, tgt)
                     for c in range(1, NUM_CLASSES):
                         if (tgt == c).any():
                             present[CLASS_NAMES[c]] += 1
-                logits = model(pixel_values=x[None]).logits
+                logits = model(pixel_values=x[None].to(device)).logits
                 logits = F.interpolate(logits, size=y.shape[-2:], mode="bilinear",
                                        align_corners=False)
-                iou, miou = tile_iou(logits.argmax(1)[0].numpy(), y.numpy())
+                iou, miou = tile_iou(logits.argmax(1)[0].cpu().numpy(), y.numpy())
                 centre.append({"tile": os.path.basename(v), "miou": miou, "per_class": iou})
 
         results["val_centre_crop_per_tile"] = centre
-        results["val_centre_crop_mean_miou"] = round(
-            float(np.mean([t["miou"] for t in centre if t["miou"]])), 3)
+        centre_vals = [t["miou"] for t in centre if t["miou"] is not None]
+        results["val_centre_crop_mean_miou"] = (
+            round(float(np.mean(centre_vals)), 3) if centre_vals else None
+        )
         if args.eval == "full":
             pi = pooled_iou(cm)
             four = ["building", "road", "tree", "water"]
@@ -269,7 +275,7 @@ def main():
             results["tiles_containing"] = present
             results["confusion"] = cm.astype(int).tolist()
 
-    torch.save(model.state_dict(), args.out)
+    torch.save({k: v.cpu() for k, v in model.state_dict().items()}, args.out)
     print(json.dumps(results, indent=1))
     with open(args.out.replace(".pt", "_report.json"), "w") as f:
         json.dump(results, f, indent=1)

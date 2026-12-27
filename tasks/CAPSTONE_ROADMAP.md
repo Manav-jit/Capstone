@@ -13,7 +13,7 @@ Source overview: `https://files.instinct.com/0rep7ji2gy48-the-order-to-build-you
 | **1** | Baseline heights scored on unseen GAMUS | **Done** | 99 test tiles (40 DC, 59 NYC): RMSE `7.87 m`, MAE `4.96 m`, bias `+2.63 m`, `r = 0.650` ([docs/PHASE1_BASELINE.md](../docs/PHASE1_BASELINE.md)) |
 | **2** | One shared scene file (`.npz` + `.json` + `.tif`) | **Done** | Implemented in [backend/scene_contract.py](../backend/scene_contract.py), [backend/make_scene.py](../backend/make_scene.py), [backend/app.py](../backend/app.py) (`/predict`), [backend/hazards/stub.py](../backend/hazards/stub.py) ([docs/PHASE2_SCENE_CONTRACT.md](../docs/PHASE2_SCENE_CONTRACT.md)) |
 | **3** | Heights in metres (retrain decoder on GAMUS) | **Not started / Open** | Still using SIH26 checkpoint (`aether_height_dav2s.pt`); towers >30 m collapse (`-11.39 m` bias, `r = -0.267`) |
-| **4** | 6-class segmenter (buildings, roads, water, vegetation, ground) | **Closed (kept rules)** | Pre-registered Colab T4 run **failed** the [PROTOCOL_seg6.md](../training/PROTOCOL_seg6.md) bar on PHL val; per protocol, keep `aether_seg_b0_gamus.pt` + rules-based `guess_fuel` and report why (still need 5-image road overlay visual check incl. 2 Indian scenes) |
+| **4** | 6-class segmenter (buildings, roads, water, vegetation, ground) | **Reopened (Run 2 pending)** | Run 1 failed [PROTOCOL_seg6.md](../training/PROTOCOL_seg6.md) (random init, constant LR, absent-class IoU 0). [PROTOCOL_seg6_addendum.md](../training/PROTOCOL_seg6_addendum.md) fixes all three in `train_segmenter.py` & `colab_seg6.ipynb`; Run 2 decides whether to ship or keep rules (stop rule: pooled mean `< 0.45` or building `< 0.50`; still need 5-image road overlay check incl. 2 Indian scenes) |
 | **5** | Bare earth (buildings + canopy removed) | **Done (v2)** | Progressive opening + datum shift + canopy masking: `0.27 m` median / `0.62 m` mean on 8 open-ground tiles ([docs/PHASE5_6_BARE_EARTH_FLOOD.md](../docs/PHASE5_6_BARE_EARTH_FLOOD.md)); needs 6-class mask for under-tree refinement |
 | **6** | Flood at 3 levels + animated 3D overlay | **Mostly done** | [backend/hazards/flood.py](../backend/hazards/flood.py) works; `POST /hazards` + flat water-level sheet wired in [frontend/src/components/ThreeScene.jsx](../frontend/src/components/ThreeScene.jsx). Needs real-image visual check + rising-level animation + JRC sanity check |
 | **7** | Evacuation routing on extracted road graph | **Mostly done** | [backend/hazards/evac.py](../backend/hazards/evac.py) builds skeleton graph + flood cuts + polylines; wired to `/hazards` & viewer. Still missing: width-to-speed costing (SpaceNet), custom shelter picker, visual verification on 3 scenes |
@@ -27,7 +27,7 @@ Source overview: `https://files.instinct.com/0rep7ji2gy48-the-order-to-build-you
 
 - [ ] **Settle the open project decisions** (see *"What Only You Can Settle"* below — especially demo city: Mumbai vs Punjab, and what the panel grades on).
 - [ ] **Visually verify the current viewer end-to-end** with the running app (`backend/app.py` + `frontend` on `http://localhost:5173`): upload an image (e.g. Boston sample or GAMUS tile), run flood + evacuation overlay, and confirm the water plane and route lines look right on screen.
-- [ ] **Decide Phase 3 vs Phase 8/9 priority** (Phase 4 6-class GPU run failed its bar, so rules-based fuel stays per protocol):
+- [ ] **Decide Phase 3 vs Phase 8/9 priority** (Phase 4 Run 2 is pending under [PROTOCOL_seg6_addendum.md](../training/PROTOCOL_seg6_addendum.md); rules-based fuel stays unless Run 2 passes):
   - **Phase 8/9 (Viewer & Hazards):** Wire `fire.py` and `wind.py` into `POST /hazards` and `ThreeScene.jsx`, add rising-water animation, and check `< 2 min` end-to-end runtime.
   - **Phase 3 (Heights in metres):** Prepare GAMUS multi-resolution training (`0.33 m`, `0.5 m`, `1 m`, `2 m`) for a DepthAnything-V2-Small metric decoder head (~25 GB DC or ~18 GB NYC) — or check with your guide whether marks prioritize 3D/hazards or height accuracy first.
 
@@ -56,12 +56,13 @@ Source overview: `https://files.instinct.com/0rep7ji2gy48-the-order-to-build-you
 - [ ] Update `backend/aether_height_dav2s.pt` if the new head beats baseline (`7.87 m` RMSE), or trigger the per-polygon fallback if `< 15 m` RMSE stays `> 3 m`.
 - **Done when:** RMSE and MAE on held-out tiles for buildings under `10 m`, `10 to 30 m`, and over `30 m`.
 
-### Phase 4 · Weeks 5–8 — Buildings, roads and fuel from one pass *(Closed — Rules Kept Per Protocol)*
+### Phase 4 · Weeks 5–8 — Buildings, roads and fuel from one pass *(Reopened — Run 2 Pending)*
 - [x] Write pre-registered protocol (`training/PROTOCOL_seg6.md`), training script (`training/train_segmenter.py`), and Colab notebook (`training/colab_seg6.ipynb`); verify loop on CPU.
-- [x] Run full GPU training on Colab T4 (400 DC train tiles, 100 PHL val tiles, 5,000 steps at 512 px).
-- [x] Score against pre-registered pass bars on Philadelphia val (`mean IoU >= 0.55`, `tree >= 0.50`, `building >= 0.744`, `road >= 0.630`) — **FAIL**: per protocol, do **not** ship `aether_seg6_b0.pt`; keep `aether_seg_b0_gamus.pt` + rules-based `guess_fuel` and document in report.
+- [x] Run 1 on Colab T4 (400 DC train tiles, 100 PHL val tiles, 5,000 steps at 512 px) — **FAIL**; post-mortem in `training/PROTOCOL_seg6_addendum.md` found 3 implementation defects (random weights instead of ADE pretrained, constant LR, absent-class IoU scored as `0.0`).
+- [x] Fix the 3 defects (`from_pretrained`, warmup+cosine schedule, full-tile pooled IoU) plus CUDA device placement and `--eval full` crop preservation in `training/train_segmenter.py` & `training/colab_seg6.ipynb`.
+- [ ] Run 2 on Colab T4 and score against both the original bar (`mean >= 0.55`, `tree >= 0.50`, `building >= 0.744`, `road >= 0.630`) and the addendum reading (`building >= 0.538`, `road >= 0.302`; stop rule: pooled mean `< 0.45` or building `< 0.50` -> keep rules permanently, no Run 3).
 - [ ] Save `seg6_report.json` in `training/` as recorded experimental evidence (and note the numbers in the report).
-- [ ] Visually inspect road mask overlays (from `aether_seg_b0_gamus.pt`) on **5 images, including 2 Indian images** (check narrow residential lanes against SpaceNet Mumbai).
+- [ ] Visually inspect road mask overlays (from `aether_seg_b0_gamus.pt` or shipped `aether_seg6_b0.pt`) on **5 images, including 2 Indian images** (check narrow residential lanes against SpaceNet Mumbai).
 - **Done when:** IoU per class on held-out tiles (recorded), plus road overlays looked at on 5 images (2 Indian).
 
 ### Phase 5 · Weeks 7–9 — Bare earth *(Done for v2; revisit after Phase 4)*

@@ -249,7 +249,7 @@ function App() {
       const data = await r.json();
       setHazards(data);
       setShowDsm(true);
-      toast.success(`Flood at ${level} m: ${data.flood.flooded_pct}% wet, ${data.routes.length} routes`);
+      toast.success(`Scenario at ${level} m: ${data.flood.flooded_pct}% wet, ${data.routes.length} routes. Estimated heights, not a measured level.`);
     } catch (err) {
       toast.error(`Hazards failed: ${err.message}`);
     }
@@ -405,6 +405,7 @@ function App() {
             onSceneClick={handleSceneClick}
             exportRef={glbExportRef}
             hazards={hazards}
+            hazardCaveat={hazards ? `SCENARIO, NOT A MEASUREMENT: ${hazardLevel.toFixed(1)} m on estimated heights` : null}
           />
         </ErrorBoundary>
       </div>
@@ -422,6 +423,16 @@ function App() {
           <div className="h-4 w-px bg-slate-300" />
           <div className="data-badge bg-blue-50 text-blue-600 border-blue-200">SIH 2026</div>
           <div className="data-badge flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> ONLINE</div>
+          {hazards && hazards.metric_status && (
+            <div
+              className="data-badge"
+              style={{ background: '#fef3c7', borderColor: '#f59e0b', color: '#7c2d12', fontWeight: 600 }}
+              title={hazards.metric_status.caveat}
+            >
+              SCENARIO, NOT A MEASUREMENT: {hazardLevel.toFixed(1)} m on estimated heights
+              {hazards.metric_status.areas_and_times_meaningful ? '' : ' · pixel size assumed, so areas and travel times mean nothing'}
+            </div>
+          )}
           {scaleMeta && (<div className="data-badge" title={scaleMeta.note}>{scaleMeta.height_product === 'relative_only' ? 'Relative depth only: height model weights missing, not metres' : scaleMeta.horizontal_scale_known ? (scaleMeta.georeferenced ? `Georeferenced ${scaleMeta.crs}, ${scaleMeta.gsd_m.toFixed(2)} m/px; heights are model estimates, units unverified (not absolute DSM)` : `Assumed scale ${scaleMeta.gsd_m} m/px (user-entered, unverified); heights in model units`) : 'Relative heights, horizontal scale unknown'}</div>)}
         </div>
 
@@ -445,7 +456,7 @@ function App() {
                 className={`glass-button px-2.5 lg:px-4 py-1.5 lg:py-2 rounded-lg text-[11px] lg:text-xs font-semibold ${hazards ? 'active' : ''}`}
                 title="Flood depth and evacuation routes computed on the saved scene, drawn on the 3D terrain. A what-if, not a forecast."
               >
-                {hazards ? `FLOOD ${hazardLevel.toFixed(1)} m` : `SHOW FLOOD ${hazardLevel.toFixed(1)} m`}
+                {hazards ? `FLOOD ${hazardLevel.toFixed(1)} m (scenario)` : `SHOW FLOOD ${hazardLevel.toFixed(1)} m`}
               </button>
             </div>
           )}

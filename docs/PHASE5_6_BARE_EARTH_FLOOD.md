@@ -116,3 +116,25 @@ ground under a given scene was invented, and `bare_earth_method` says the same i
 heavily wooded tile almost the whole surface is interpolated, and the flood there inherits it.
 
 `estimate_bare_earth(..., datum_first=False)` reproduces the earlier behaviour on the same tile.
+
+### What the change did to the hazards
+
+`evaluation/hazard_sensitivity.py`, three GAMUS test tiles, old surface against new:
+
+**Fire: unaffected.** The slope field it reads moves by less than 2% (mean 0.118 to 0.117 on
+DC_03_26) and the burned area after a fixed 60-step run is unchanged to two decimal places
+(1.38% both, 0.98% both, 0.75% both). Nothing to change there.
+
+**Evacuation: route lengths unchanged, travel times and cut-offs move.** The road graph is
+geometric, so it does not read the surface at all. What moves is the flood, and through it the
+cost and the cut roads: on DC_12_35 the median time goes 2.2 to 5.6 minutes at the 0.6 m default
+and the buildings with no route go 23 to 32 of 37. That is the more accurate surface drawing
+more water, not a routing fault: with the water level at zero, every building on all three tiles
+is reachable, in both versions.
+
+**The thing worth knowing before a demo.** At a 0.6 m level the flood covers 52 to 59% of a flat
+urban DC tile, and most buildings lose their route. The relief that decides which half is below
+the level is a few decimetres over hundreds of metres, and the height model's error on this data
+is metres. So the extent is illustrative, the level is a what-if, and a 20 cm change in the
+datum moves the answer more than any model improvement will. That is a property of monocular
+height on flat ground, not something the flood code can fix.

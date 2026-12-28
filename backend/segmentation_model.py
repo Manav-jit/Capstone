@@ -65,15 +65,12 @@ class SegmentationEstimator:
                 p = torch.nn.functional.softmax(torch.nn.functional.interpolate(lg, size=(T, T), mode="bilinear"), 1)[0].numpy()
                 acc[:, i:i + T, j:j + T] += p * win
                 wt[i:i + T, j:j + T] += win
-        pred = (acc / np.maximum(wt, 1e-6)).argmax(0)
-        out = np.zeros((H, W), np.uint8)
-        out[pred == 1] = 150
-        out[pred == 2] = 90
-        return out
+        pred_probs = (acc / np.maximum(wt, 1e-12)).astype(np.float32)
+        return pred_probs
 
     def _segment_aerial_tiled(self, rgb: np.ndarray, T: int) -> np.ndarray:
         H, W = rgb.shape[:2]
-        out = np.zeros((H, W), np.uint8)
+        probs = np.zeros((3, H, W), np.float32)
         for i in range(0, H, T):
             for j in range(0, W, T):
                 crop = rgb[i:i + T, j:j + T]
@@ -82,18 +79,40 @@ class SegmentationEstimator:
                 x = torch.tensor(((padded / 255.0 - MEAN) / STD).transpose(2, 0, 1), dtype=torch.float32)[None]
                 with torch.no_grad():
                     lg = self.model(pixel_values=x).logits
-                lg = torch.nn.functional.interpolate(lg, size=(T, T), mode="bilinear")
-                pred = lg.argmax(1)[0].numpy()[:h, :w]
-                tile = np.zeros((h, w), np.uint8)
-                tile[pred == 1] = 150   # road
-                tile[pred == 2] = 90    # building
-                out[i:i + h, j:j + w] = tile
-        return out
+                p = torch.nn.functional.softmax(
+                    torch.nn.functional.interpolate(lg, size=(T, T), mode="bilinear"), 1
+                )[0].numpy()
+                probs[:, i:i + h, j:j + w] = p[:, :h, :w]
+        return probs
+
+    def _road_mask(self, probs: np.ndarray, rgb: np.ndarray) -> np.ndarray:
+        from scipy.ndimage import binary_fill_holes
+        from skimage.filters import sato
+        from skimage.morphology import binary_closing, disk, remove_small_objects
+
+        gray = (rgb.astype(np.float32) / 255.0) @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+        line = sato(gray, sigmas=[1.5, 2.5, 4.0], black_ridges=False)
+        line = line / (line.max() + 1e-9)
+        score = probs[1] / max(float(np.quantile(probs[1], 0.995)), 1e-6) * (0.4 + 0.6 * np.clip(line * 4, 0, 1))
+        adaptive = score >= np.quantile(score, 0.96)
+        base = (probs[1] > probs[0]) & (probs[1] > probs[2])
+        road = base | adaptive
+        road = binary_closing(road, disk(2))
+        road = remove_small_objects(road, min_size=60)
+        road = binary_fill_holes(road)
+        return road.astype(bool)
 
     def segment_image(self, image: Image.Image) -> np.ndarray:
         """Returns a class map using Aether values (0 bg, 150 road, 90 building, 180 tree)."""
         if self.aerial:
-            return self._segment_aerial(image)
+            probs = self._segment_aerial(image)
+            rgb = np.array(image.convert("RGB"))
+            road = self._road_mask(probs, rgb)
+            out = np.zeros(road.shape, np.uint8)
+            out[road] = 150
+            buildings = (probs[2] > probs[0]) & (probs[2] > probs[1]) & ~road
+            out[buildings] = 90
+            return out
         return self._segment_ade(image)
 
     def _segment_ade(self, image: Image.Image) -> np.ndarray:

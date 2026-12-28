@@ -132,16 +132,30 @@ function FrameCamera({ enabled, surfaceTop }) {
     return null;
 }
 
+function sampleGridMin3x3(grid, r, c) {
+    if (!grid || !grid.values) return 0;
+    const h = grid.height || grid.values.length;
+    const w = grid.width || (grid.values[0] ? grid.values[0].length : 0);
+    let m = Infinity;
+    for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+            const rr = Math.min(h - 1, Math.max(0, r + dr));
+            const cc = Math.min(w - 1, Math.max(0, c + dc));
+            const v = Math.max(0, grid.values[rr]?.[cc] || 0);
+            if (v < m) m = v;
+        }
+    }
+    return Number.isFinite(m) ? m : 0;
+}
+
 /* ═══════════════════════════════════════════
    Hazard layers from the scene contract (/hazards): flood depth and routes.
-   Same grid and same world mapping as the terrain, so water sits on the ground
-   the model estimated rather than on a plane invented by the viewer.
+   In Building Blocks mode (showDsm=false), overlays sit flat cleanly above
+   the ground/road plane so extruded buildings stay crisp and readable.
+   In Textured DSM mode (showDsm=true), overlays align to bare_earth_grid
+   (when provided by backend) or a 3×3 ground floor on dsmGrid.
    ═══════════════════════════════════════════ */
-function FloodLayer({ grid, dsmGrid, level, toWorld, maxH }) {
-    // Water is a terrain-following sheet with a per-cell alpha texture, not vertex alpha:
-    // interpolating alpha across triangles that span a wet cell and a dry one drew pale
-    // sheets down every slope. The texture keeps the edge sharp and the geometry follows
-    // the ground, so the water sits in the hollows where it belongs.
+function FloodLayer({ grid, dsmGrid, bareEarthGrid, showDsm, level, toWorld, maxH }) {
     const tex = useMemo(() => {
         if (!grid || !grid.values) return null;
         const w = grid.width, h = grid.height;
@@ -172,40 +186,48 @@ function FloodLayer({ grid, dsmGrid, level, toWorld, maxH }) {
         const w = grid.width, h = grid.height;
         const g = new THREE.PlaneGeometry(WORLD_SCALE, WORLD_SCALE, w - 1, h - 1);
         const pos = g.attributes.position;
-        const dsm = dsmGrid && dsmGrid.values ? dsmGrid.values : null;
-        // A water surface is level. Draping it over the terrain made it climb every
-        // exaggerated slope; a flat sheet at the water level cuts through the hills and
-        // pools in the hollows, which is what water does and what the eye expects.
-        let groundMin = 0;
-        if (dsm) {
-            const flat = dsm.flat().map(v => Math.max(0, v || 0)).sort((a, b) => a - b);
-            groundMin = flat[Math.floor(flat.length * 0.02)] || 0;
+        if (!showDsm) {
+            // Flat plane just above the road mesh (0.31) and photo plane (-0.5) so water never floats above buildings.
+            for (let i = 0; i < w * h; i++) pos.setZ(i, 1.2);
+        } else {
+            const refGrid = bareEarthGrid?.values ? bareEarthGrid : dsmGrid;
+            let groundMin = 0;
+            if (refGrid?.values) {
+                const flat = refGrid.values.flat().map(v => Math.max(0, v || 0)).sort((a, b) => a - b);
+                groundMin = flat[Math.floor(flat.length * 0.02)] || 0;
+            }
+            const surfaceZ = toWorld(groundMin + level, maxH) + 0.5;
+            for (let i = 0; i < w * h; i++) pos.setZ(i, surfaceZ);
         }
-        const surfaceZ = toWorld(groundMin + level, maxH) + 0.5;
-        for (let i = 0; i < w * h; i++) pos.setZ(i, surfaceZ);
         g.computeVertexNormals();
         return g;
-    }, [grid, dsmGrid, level, toWorld, maxH]);
+    }, [grid, dsmGrid, bareEarthGrid, showDsm, level, toWorld, maxH]);
 
     if (!geom || !tex) return null;
     return (
-        <mesh geometry={geom} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.3, 0]} renderOrder={2}>
+        <mesh geometry={geom} rotation={[-Math.PI / 2, 0, 0]} position={[0, showDsm ? -0.3 : 0, 0]} renderOrder={2}>
             <meshBasicMaterial map={tex} transparent opacity={0.85} depthWrite={false} side={THREE.DoubleSide} />
         </mesh>
     );
 }
 
-function RouteLines({ routes, dsmGrid, toWorld, maxH }) {
+function RouteLines({ routes, dsmGrid, bareEarthGrid, showDsm, toWorld, maxH }) {
     if (!routes || !routes.length) return null;
-    const dsm = dsmGrid && dsmGrid.values ? dsmGrid.values : null;
-    const maxR = dsmGrid && dsmGrid.height ? dsmGrid.height - 1 : 127;
-    const maxC = dsmGrid && dsmGrid.width ? dsmGrid.width - 1 : 127;
+    const refGrid = bareEarthGrid?.values ? bareEarthGrid : dsmGrid;
+    const maxR = refGrid?.height ? refGrid.height - 1 : 127;
+    const maxC = refGrid?.width ? refGrid.width - 1 : 127;
     return routes.map((r, i) => {
         const pts = (r.points || []).map(([u, v]) => {
+            if (!showDsm) {
+                return [(u - 0.5) * WORLD_SCALE, 2.2, (v - 0.5) * WORLD_SCALE];
+            }
             const rr = Math.min(maxR, Math.max(0, Math.round(v * maxR)));
             const cc = Math.min(maxC, Math.max(0, Math.round(u * maxC)));
-            const ground = dsm && dsm[rr] ? Math.max(0, dsm[rr][cc] || 0) : 0;
-            return [(u - 0.5) * WORLD_SCALE, toWorld(ground, maxH) + 8, (v - 0.5) * WORLD_SCALE];
+            // Use bare_earth_grid directly when present; fallback to 3×3 min on dsmGrid to avoid climbing roof spikes.
+            const ground = bareEarthGrid?.values
+                ? Math.max(0, bareEarthGrid.values[rr]?.[cc] || 0)
+                : sampleGridMin3x3(dsmGrid, rr, cc);
+            return [(u - 0.5) * WORLD_SCALE, toWorld(ground, maxH) + 3.5, (v - 0.5) * WORLD_SCALE];
         });
         if (pts.length < 2) return null;
         return <Line key={`route-${i}`} points={pts} color="#22d3ee" lineWidth={3} />;
@@ -215,7 +237,7 @@ function RouteLines({ routes, dsmGrid, toWorld, maxH }) {
 /* Pure display overlays for backend /hazards/fire (burn-time arrival grid)
    and /hazards/wind (relative exposure gust field + top-ranked building markers).
    Zero client-side simulation math. */
-function FireOverlay({ fireHazard, dsmGrid, toWorld, maxH }) {
+function FireOverlay({ fireHazard, dsmGrid, bareEarthGrid, showDsm, toWorld, maxH }) {
     const btGrid = fireHazard?.burn_time_grid || null;
     const burnGrid = fireHazard?.grid || null;
     const srcGrid = btGrid || burnGrid;
@@ -266,30 +288,35 @@ function FireOverlay({ fireHazard, dsmGrid, toWorld, maxH }) {
         const w = srcGrid.width, h = srcGrid.height;
         const g = new THREE.PlaneGeometry(WORLD_SCALE, WORLD_SCALE, w - 1, h - 1);
         const pos = g.attributes.position;
-        const dsm = dsmGrid?.values || null;
-        const maxR = dsmGrid?.height ? dsmGrid.height - 1 : 0;
-        const maxC = dsmGrid?.width ? dsmGrid.width - 1 : 0;
-        for (let r = 0; r < h; r++) {
-            for (let c = 0; c < w; c++) {
-                const dr = dsm ? Math.round((r / Math.max(1, h - 1)) * maxR) : 0;
-                const dc = dsm ? Math.round((c / Math.max(1, w - 1)) * maxC) : 0;
-                const v = dsm ? Math.max(0, dsm[dr][dc] || 0) : 0;
-                pos.setZ(r * w + c, (v <= 0 ? 0 : toWorld(v, maxH)) + 2.5);
+        if (!showDsm) {
+            for (let i = 0; i < w * h; i++) pos.setZ(i, 1.6);
+        } else {
+            const refGrid = bareEarthGrid?.values ? bareEarthGrid : dsmGrid;
+            const dsm = refGrid?.values || null;
+            const maxR = refGrid?.height ? refGrid.height - 1 : 0;
+            const maxC = refGrid?.width ? refGrid.width - 1 : 0;
+            for (let r = 0; r < h; r++) {
+                for (let c = 0; c < w; c++) {
+                    const dr = dsm ? Math.round((r / Math.max(1, h - 1)) * maxR) : 0;
+                    const dc = dsm ? Math.round((c / Math.max(1, w - 1)) * maxC) : 0;
+                    const v = dsm ? Math.max(0, dsm[dr][dc] || 0) : 0;
+                    pos.setZ(r * w + c, (v <= 0 ? 0 : toWorld(v, maxH)) + 2.5);
+                }
             }
         }
         g.computeVertexNormals();
         return g;
-    }, [srcGrid, dsmGrid, toWorld, maxH]);
+    }, [srcGrid, dsmGrid, bareEarthGrid, showDsm, toWorld, maxH]);
 
     if (!geom || !tex) return null;
     return (
-        <mesh geometry={geom} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.3, 0]} renderOrder={3}>
+        <mesh geometry={geom} rotation={[-Math.PI / 2, 0, 0]} position={[0, showDsm ? -0.3 : 0, 0]} renderOrder={3}>
             <meshBasicMaterial map={tex} transparent opacity={0.85} depthWrite={false} side={THREE.DoubleSide} />
         </mesh>
     );
 }
 
-function WindOverlay({ windHazard, dsmGrid, toWorld, maxH }) {
+function WindOverlay({ windHazard, dsmGrid, bareEarthGrid, showDsm, toWorld, maxH }) {
     const grid = windHazard?.grid || null;
 
     const tex = useMemo(() => {
@@ -334,20 +361,25 @@ function WindOverlay({ windHazard, dsmGrid, toWorld, maxH }) {
         const w = grid.width, h = grid.height;
         const g = new THREE.PlaneGeometry(WORLD_SCALE, WORLD_SCALE, w - 1, h - 1);
         const pos = g.attributes.position;
-        const dsm = dsmGrid?.values || null;
-        const maxR = dsmGrid?.height ? dsmGrid.height - 1 : 0;
-        const maxC = dsmGrid?.width ? dsmGrid.width - 1 : 0;
-        for (let r = 0; r < h; r++) {
-            for (let c = 0; c < w; c++) {
-                const dr = dsm ? Math.round((r / Math.max(1, h - 1)) * maxR) : 0;
-                const dc = dsm ? Math.round((c / Math.max(1, w - 1)) * maxC) : 0;
-                const v = dsm ? Math.max(0, dsm[dr][dc] || 0) : 0;
-                pos.setZ(r * w + c, (v <= 0 ? 0 : toWorld(v, maxH)) + 3.2);
+        if (!showDsm) {
+            for (let i = 0; i < w * h; i++) pos.setZ(i, 1.4);
+        } else {
+            const refGrid = bareEarthGrid?.values ? bareEarthGrid : dsmGrid;
+            const dsm = refGrid?.values || null;
+            const maxR = refGrid?.height ? refGrid.height - 1 : 0;
+            const maxC = refGrid?.width ? refGrid.width - 1 : 0;
+            for (let r = 0; r < h; r++) {
+                for (let c = 0; c < w; c++) {
+                    const dr = dsm ? Math.round((r / Math.max(1, h - 1)) * maxR) : 0;
+                    const dc = dsm ? Math.round((c / Math.max(1, w - 1)) * maxC) : 0;
+                    const v = dsm ? Math.max(0, dsm[dr][dc] || 0) : 0;
+                    pos.setZ(r * w + c, (v <= 0 ? 0 : toWorld(v, maxH)) + 3.2);
+                }
             }
         }
         g.computeVertexNormals();
         return g;
-    }, [grid, dsmGrid, toWorld, maxH]);
+    }, [grid, dsmGrid, bareEarthGrid, showDsm, toWorld, maxH]);
 
     const topExposed = useMemo(() => {
         const list = (windHazard?.buildings || []).slice();
@@ -362,19 +394,25 @@ function WindOverlay({ windHazard, dsmGrid, toWorld, maxH }) {
     return (
         <group>
             {geom && tex && (
-                <mesh geometry={geom} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.3, 0]} renderOrder={3}>
+                <mesh geometry={geom} rotation={[-Math.PI / 2, 0, 0]} position={[0, showDsm ? -0.3 : 0, 0]} renderOrder={3}>
                     <meshBasicMaterial map={tex} transparent opacity={0.7} depthWrite={false} side={THREE.DoubleSide} />
                 </mesh>
             )}
             {topExposed.map((b, i) => {
                 if (b.x_norm == null || b.y_norm == null) return null;
-                const rr = dsm ? Math.min(maxR, Math.max(0, Math.round(b.y_norm * maxR))) : 0;
-                const cc = dsm ? Math.min(maxC, Math.max(0, Math.round(b.x_norm * maxC))) : 0;
-                const ground = dsm ? Math.max(0, dsm[rr][cc] || 0) : 0;
+                let pinY = 28;
+                if (!showDsm && b.height_m != null && Number.isFinite(Number(b.height_m))) {
+                    pinY = toWorld(Math.max(0, Number(b.height_m)), maxH) + 18;
+                } else if (dsm) {
+                    const rr = Math.min(maxR, Math.max(0, Math.round(b.y_norm * maxR)));
+                    const cc = Math.min(maxC, Math.max(0, Math.round(b.x_norm * maxC)));
+                    const ground = Math.max(0, dsm[rr]?.[cc] || 0);
+                    pinY = toWorld(ground, maxH) + 30;
+                }
                 const wx = (b.x_norm - 0.5) * WORLD_SCALE;
                 const wz = (b.y_norm - 0.5) * WORLD_SCALE;
                 return (
-                    <Html key={`wind-b-${i}`} position={[wx, toWorld(ground, maxH) + 30, wz]} center zIndexRange={[8, 0]}>
+                    <Html key={`wind-b-${i}`} position={[wx, pinY, wz]} center zIndexRange={[8, 0]}>
                         <div style={{
                             background: 'rgba(88, 28, 135, 0.92)', color: '#faf5ff',
                             border: '1px solid #c084fc', borderRadius: '4px',
@@ -652,9 +690,20 @@ const CameraRestore = ({ walking, surface, surfaceTop = 0 }) => {
 function ClickHandler({ activeTool, onSceneClick, zScale = 1 }) {
     const { camera, raycaster, gl } = useThree();
     const groundPlane = useMemo(() => new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), []);
+    const downPos = useRef(null);
+
+    const handlePointerDown = useCallback((event) => {
+        downPos.current = { x: event.clientX, y: event.clientY };
+    }, []);
 
     const handleClick = useCallback((event) => {
         if (!activeTool) return;
+        // Ignore OrbitControls drags so orbiting never drops accidental pins.
+        if (downPos.current) {
+            const dx = event.clientX - downPos.current.x;
+            const dy = event.clientY - downPos.current.y;
+            if (Math.hypot(dx, dy) > 5) return;
+        }
 
         const rect = gl.domElement.getBoundingClientRect();
         const mouse = new THREE.Vector2(
@@ -669,13 +718,17 @@ function ClickHandler({ activeTool, onSceneClick, zScale = 1 }) {
         if (intersection) {
             onSceneClick({ x: intersection.x, y: intersection.y, z: intersection.z / (zScale || 1) });
         }
-    }, [activeTool, camera, raycaster, gl, groundPlane, onSceneClick]);
+    }, [activeTool, camera, raycaster, gl, groundPlane, onSceneClick, zScale]);
 
     useEffect(() => {
         const canvas = gl.domElement;
+        canvas.addEventListener('pointerdown', handlePointerDown);
         canvas.addEventListener('click', handleClick);
-        return () => canvas.removeEventListener('click', handleClick);
-    }, [gl, handleClick]);
+        return () => {
+            canvas.removeEventListener('pointerdown', handlePointerDown);
+            canvas.removeEventListener('click', handleClick);
+        };
+    }, [gl, handlePointerDown, handleClick]);
 
     return null;
 }
@@ -1050,10 +1103,10 @@ const ExtractedCityLayer = ({
    ═══════════════════════════════════════════ */
 export default function ThreeScene({
     rgbUrl, sceneObjects = [],
-    isFlythrough, isFirstPerson = false, showDsm = false, dsmGrid = null, scaleMeta = null, showGrid, activeLayer, showWireframe, displacementScale = 30,
+    isFlythrough, isFirstPerson = false, showDsm = false, dsmGrid = null, bareEarthGrid = null, scaleMeta = null, showGrid, activeLayer, showWireframe, displacementScale = 30,
     sosMarkers = [], showHeatmap = false,
     activeTool = null, onSceneClick = () => {}, roadOpacity = 1, exportRef = null,
-    hazards = null, fireHazard = null, windHazard = null, hazardCaveat = null
+    hazards = null, fireHazard = null, windHazard = null
 }) {
     const satTex = useSatelliteTexture(rgbUrl);
     // Coherent display ratio only when the horizontal scale is known: world units per horizontal metre.
@@ -1129,27 +1182,17 @@ export default function ThreeScene({
                     />
                 )}
                 {hazards && hazards.grid && (
-                    <FloodLayer grid={hazards.grid} dsmGrid={dsmGrid} level={hazards.level_m ?? 0.6}
+                    <FloodLayer grid={hazards.grid} dsmGrid={dsmGrid} bareEarthGrid={bareEarthGrid} showDsm={showDsm} level={hazards.level_m ?? 0.6}
                         toWorld={toWorld} maxH={surfaceNorm} />
                 )}
                 {hazards && hazards.routes && (
-                    <RouteLines routes={hazards.routes} dsmGrid={dsmGrid} toWorld={toWorld} maxH={surfaceNorm} />
+                    <RouteLines routes={hazards.routes} dsmGrid={dsmGrid} bareEarthGrid={bareEarthGrid} showDsm={showDsm} toWorld={toWorld} maxH={surfaceNorm} />
                 )}
                 {fireHazard && (
-                    <FireOverlay fireHazard={fireHazard} dsmGrid={dsmGrid} toWorld={toWorld} maxH={surfaceNorm} />
+                    <FireOverlay fireHazard={fireHazard} dsmGrid={dsmGrid} bareEarthGrid={bareEarthGrid} showDsm={showDsm} toWorld={toWorld} maxH={surfaceNorm} />
                 )}
                 {windHazard && (
-                    <WindOverlay windHazard={windHazard} dsmGrid={dsmGrid} toWorld={toWorld} maxH={surfaceNorm} />
-                )}
-                {hazardCaveat && (
-                    <Html position={[0, surfaceNorm * 1.6 + 260, -WORLD_SCALE * 0.42]} center distanceFactor={undefined} zIndexRange={[10, 0]}>
-                        <div style={{
-                            background: 'rgba(254, 243, 199, 0.95)', border: '2px solid #f59e0b',
-                            color: '#7c2d12', fontWeight: 700, fontSize: '13px', lineHeight: 1.3,
-                            padding: '6px 10px', borderRadius: '6px', whiteSpace: 'nowrap',
-                            fontFamily: 'ui-sans-serif, system-ui, sans-serif',
-                        }}>{hazardCaveat}</div>
-                    </Html>
+                    <WindOverlay windHazard={windHazard} dsmGrid={dsmGrid} bareEarthGrid={bareEarthGrid} showDsm={showDsm} toWorld={toWorld} maxH={surfaceNorm} />
                 )}
                 <ExtractedCityLayer
                     sceneObjects={showDsm && dsmGrid ? sceneObjects.filter(o => o.type !== 'building' && o.type !== 'tree') : sceneObjects}

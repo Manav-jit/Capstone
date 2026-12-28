@@ -27,12 +27,14 @@ function App() {
   const [showDsm, setShowDsm] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false); // narrow screens only: collapsed by default so the scene stays visible
   const [dsmGrid, setDsmGrid] = useState(null);
+  const [bareEarthGrid, setBareEarthGrid] = useState(null);
   const [scaleMeta, setScaleMeta] = useState(null);
   const [sceneInfo, setSceneInfo] = useState(null);
   const [gsdInput, setGsdInput] = useState('');
   const [exportB64, setExportB64] = useState(null);
   const [absDsm, setAbsDsm] = useState(null);
   const glbExportRef = useRef(null);
+  const sosCounterRef = useRef(0);
   const [validation, setValidation] = useState(null);
   const [validating, setValidating] = useState(false);
   const [roadOpacity, setRoadOpacity] = useState(0.5);
@@ -167,11 +169,9 @@ function App() {
   // ═══ Scene Click Handler (visual SOS marker pin only) ═══
   const handleSceneClick = useCallback((position) => {
     if (activeTool === 'sos') {
-      setSosMarkers((prev) => {
-        const next = [...prev, { x: position.x, z: position.z, id: prev.length }];
-        toast.success(`SOS pin #${next.length} placed (visual annotation only)`);
-        return next;
-      });
+      const pinNum = ++sosCounterRef.current;
+      setSosMarkers((prev) => [...prev, { x: position.x, z: position.z, id: pinNum - 1 }]);
+      toast.success(`SOS pin #${pinNum} placed (visual annotation only)`);
     }
   }, [activeTool]);
 
@@ -186,6 +186,7 @@ function App() {
   };
 
   const clearAll = () => {
+    sosCounterRef.current = 0;
     setSosMarkers([]);
     setActiveTool(null);
     toast.success('Manual pins cleared');
@@ -239,6 +240,7 @@ function App() {
       setWindHazard(null);
       setHazardLevel(null);
       setDsmGrid(data.dsm_grid || null);
+      setBareEarthGrid(data.bare_earth_grid || data.scene?.bare_earth_grid || null);
       setScaleMeta(data.scale || null);
       if (data.preview_png) setRgbUrl(data.preview_png);
       setExportB64(data.export_geotiff_b64 || null);
@@ -275,8 +277,8 @@ function App() {
       if (!r.ok) throw new Error((await r.json()).error || 'hazard request failed');
       const data = await r.json();
       setHazards(data);
+      if (data.bare_earth_grid) setBareEarthGrid(data.bare_earth_grid);
       if (data.level_m != null) setHazardLevel(data.level_m);
-      setShowDsm(true);
       const isolated = data.route_stats?.unreachable != null
         ? `, ${data.route_stats.unreachable}/${data.route_stats.buildings} buildings isolated`
         : '';
@@ -308,7 +310,6 @@ function App() {
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || 'fire simulation failed');
       setFireHazard(data);
-      setShowDsm(true);
       toast.success(
         `Fire SIMULATION (${moisture} moisture, rules-based fuel): ${data.stats?.burned_pct ?? '?'}% burned. Not a forecast.`
       );
@@ -335,7 +336,6 @@ function App() {
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || 'wind simulation failed');
       setWindHazard(data);
-      setShowDsm(true);
       toast.success(
         `Wind SIMULATION: ${data.buildings?.length ?? 0} buildings ranked by relative exposure (NOT pressure).`
       );
@@ -410,6 +410,7 @@ function App() {
     setWindHazard(null);
     setHazardLevel(null);
     setDsmGrid(null);
+    setBareEarthGrid(null);
     setScaleMeta(null);
     setExportB64(null);
     setAbsDsm(null);
@@ -587,7 +588,7 @@ function App() {
   })() : null;
 
   const routeStats = hazards?.route_stats || null;
-  const presets = hazards?.flood_levels?.presets_m || [];
+  const presets = [...new Set((hazards?.flood_levels?.presets_m || []).map((p) => Number(Number(p).toFixed(2))))];
 
   return (
     <div className="w-screen h-screen relative overflow-hidden">
@@ -603,6 +604,7 @@ function App() {
             isFirstPerson={isFirstPerson}
             showDsm={showDsm}
             dsmGrid={dsmGrid}
+            bareEarthGrid={bareEarthGrid}
             scaleMeta={scaleMeta}
             roadOpacity={roadOpacity}
             showGrid={showGrid}
@@ -617,7 +619,6 @@ function App() {
             hazards={hazards}
             fireHazard={fireHazard}
             windHazard={windHazard}
-            hazardCaveat={hazardCaveatText}
           />
         </ErrorBoundary>
       </div>
@@ -665,13 +666,6 @@ function App() {
             </div>
           )}
         </div>
-
-        {/* Always-visible Evidence Strip (desktop bottom-left, zero hover required) */}
-        {readoutEl && (
-          <div className="hidden lg:block fixed left-20 bottom-4 z-40 pointer-events-auto max-w-sm" data-testid="readout">
-            {readoutEl}
-          </div>
-        )}
 
         {/* Top Right Tools */}
         <div className="flex flex-wrap justify-end gap-2 pointer-events-auto">
@@ -925,9 +919,9 @@ function App() {
                   <div className="pt-1">
                     <div className="text-[10px] text-slate-500 mb-1">Scene-suggested scenario levels:</div>
                     <div className="flex flex-wrap gap-1">
-                      {presets.map((lv) => (
+                      {presets.map((lv, idx) => (
                         <button
-                          key={lv}
+                          key={`${lv}-${idx}`}
                           onClick={() => { setHazardLevel(lv); loadHazards(lv); }}
                           className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
                             Math.abs((hazardLevel ?? hazards.level_m) - lv) < 0.005
@@ -1127,6 +1121,17 @@ function App() {
 
         {readoutEl && (<div className="lg:hidden" data-testid="readout-drawer">{readoutEl}</div>)}
       </div>
+
+      {/* ─── Always-visible Evidence Strip (desktop bottom-left, zero hover required) ─── */}
+      {readoutEl && (
+        <div
+          className="hidden lg:block z-30 pointer-events-auto break-words rounded-lg shadow-md"
+          style={{ position: 'fixed', left: 76, bottom: 16, width: 'min(320px, calc(100vw - 96px))', maxHeight: '36vh', overflowY: 'auto' }}
+          data-testid="readout"
+        >
+          {readoutEl}
+        </div>
+      )}
 
       {/* ─── RESET BUTTON ─── */}
       <div className="absolute bottom-4 right-4 z-10 pointer-events-auto">

@@ -98,19 +98,32 @@ def suggest_levels(scene, targets=(0.05, 0.15, 0.35), iters=14):
             else:
                 hi = mid
         levels.append(round(max(0.02, 0.5 * (lo + hi)), 2))
-    # A solved level can still be dry if the scene's flood jumps: on flat ground the water
-    # goes from nothing to half the tile between two adjacent levels. Make sure the default
-    # at least shows water, so the first view is not an empty tile with a slider that looks
-    # broken. The jump itself is reported rather than hidden.
-    ladder = [round(top * i / 60, 3) for i in range(1, 61)]
-    first_visible = next((l for l in ladder if flooded(l) >= 0.03), None)
+    # Check visibility against a ladder that includes fine cm steps so a high outlier in `top`
+    # (p99.5) cannot push the first step past the whole 5-30 cm range where flat terrain transitions.
+    # Only bump a solved level when that level itself is dry (<3% wet); keep already-visible
+    # bisection solutions intact so the middle target stays close to ~15% wet.
+    fine = [0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10, 0.15, 0.20, 0.25, 0.30]
+    ladder = sorted({round(l, 3) for l in fine if l <= top} | {round(top * i / 60, 3) for i in range(1, 61)})
+    first_visible_idx = next((i for i, l in enumerate(ladder) if flooded(l) >= 0.03), None)
+    first_visible = ladder[first_visible_idx] if first_visible_idx is not None else None
     if first_visible is not None:
-        levels = sorted({round(max(l, first_visible), 2) for l in levels})
-        while len(levels) < len(targets):
-            levels.append(round(levels[-1] * 1.6, 2))
+        bumped = False
+        fixed = []
+        for l in levels:
+            if flooded(l) < 0.03:
+                fixed.append(round(max(l, first_visible), 2))
+                bumped = True
+            else:
+                fixed.append(l)
+        if bumped:
+            levels = fixed
+            # Preserve the middle target; only pad if fewer than len(targets) entries remain.
+            while len(levels) < len(targets):
+                levels.append(round(levels[-1] * 1.6, 2))
     jump = None
-    if first_visible is not None:
-        jump = round(100 * (flooded(first_visible) - flooded(max(0.0, first_visible - top / 60))), 1)
+    if first_visible_idx is not None:
+        prev_lvl = ladder[first_visible_idx - 1] if first_visible_idx > 0 else 0.0
+        jump = round(100 * (flooded(first_visible) - flooded(prev_lvl)), 1)
     return {
         "default_m": levels[len(levels) // 2],
         "presets_m": levels,

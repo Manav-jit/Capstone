@@ -193,6 +193,16 @@ async def predict(
             _scene_id = f"scene_{_time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
             _paths = _scene.save(os.path.join(_dir, _scene_id), write_geotiff=False)
             _summary = _scene.summary()
+            _bare_grid = np.array(
+                Image.fromarray(_scene.bare_earth.astype(np.float32)).resize((128, 128), Image.Resampling.BOX)
+            )
+            response_data["bare_earth_grid"] = {
+                "width": 128, "height": 128,
+                "unit": "m_above_ground" if getattr(estimator, "metric", False) else "relative",
+                "unit_status": unit_status,
+                "interpolated_fraction": _summary["interpolated_fraction"],
+                "values": np.round(_bare_grid, 2).tolist(),
+            }
             response_data["scene"] = {
                 "id": _scene_id,
                 "schema_version": _summary["schema_version"],
@@ -339,6 +349,9 @@ async def hazards(payload: dict):
                        "times in this response are not real metres." if assumed_scale else
                        "the pixel size is declared/unverified.")),
         }
+        bare_grid = np.array(
+            Image.fromarray(scene.bare_earth.astype(np.float32)).resize((128, 128), Image.Resampling.BOX)
+        )
         return JSONResponse(content={
             "scene_id": scene_id,
             "level_m": level,
@@ -346,6 +359,13 @@ async def hazards(payload: dict):
             "flood_levels": suggested,
             "metric_status": metric_status,
             "grid": {"width": int(dw), "height": int(dh), "values": np.round(depth_small, 2).tolist()},
+            "bare_earth_grid": {
+                "width": 128, "height": 128,
+                "unit": scene.meta.get("unit", "unknown"),
+                "unit_status": metric_status["unit_status"],
+                "interpolated_fraction": interp_frac,
+                "values": np.round(bare_grid, 2).tolist(),
+            },
             "flood": flood_report(scene, depth, level),
             "routes": polylines,
             "route_stats": stats,
@@ -409,7 +429,9 @@ async def hazards_fire(payload: dict):
         bh, bw = h // step, w // step
         burned_small = burned[:bh * step, :bw * step].reshape(bh, step, bw, step).max(axis=(1, 3)).astype(int)
         bt_block = burn_time[:bh * step, :bw * step].reshape(bh, step, bw, step)
-        with np.errstate(all="ignore"):
+        import warnings as _warnings
+        with _warnings.catch_warnings():
+            _warnings.simplefilter("ignore", RuntimeWarning)
             bt_small = np.nanmin(bt_block, axis=(1, 3))
         bt_list = [[None if not np.isfinite(x) else round(float(x), 2) for x in row] for row in bt_small]
         assumed_scale = bool(scene.meta.get("mpp_assumed", False))

@@ -172,7 +172,10 @@ def routes(scene, level=0.6, points=None, depth=None):
                "px": p["px"], "access_m": p["access_m"]}
         if np.isfinite(t):
             try:
-                rec["path"] = [(int(cx), int(cy))] + [(int(px), int(py)) for py, px in mcp.traceback((ry, rx))]
+                # mcp.traceback(end) returns [source (exit), ..., end (rx, ry)]; reverse so the
+                # polyline runs building centroid -> road access (rx, ry) -> road -> exit border.
+                road_path = [(int(px), int(py)) for py, px in reversed(mcp.traceback((ry, rx)))]
+                rec["path"] = [(int(cx), int(cy))] + road_path
             except Exception:
                 rec["path"] = [(int(cx), int(cy)), (int(rx), int(ry))]
         else:

@@ -113,6 +113,18 @@ def test_scene_check_and_flood_and_evac():
     assert "road-width-to-speed" in stats["note"].lower()
     assert "crowd" in stats["note"].lower()
 
+    # Regression: routes must run centroid -> road access (rx, ry) -> road pixels -> border exit.
+    h, w = sc.road.shape
+    for rec in out:
+        p = rec["path"]
+        assert len(p) >= 2
+        assert p[1] == (rec["x"], rec["y"]), f"expected p[1] to be access {(rec['x'], rec['y'])}, got {p[1]}"
+        ex, ey = p[-1]
+        assert ex in (0, w - 1) or ey in (0, h - 1), f"expected exit on border, got {p[-1]}"
+        for j in range(2, len(p)):
+            step = float(np.hypot(p[j][0] - p[j - 1][0], p[j][1] - p[j - 1][1]))
+            assert step <= np.sqrt(2.0) + 1e-6, f"road step jump too large: {step}"
+
 
 def test_flood_non_metric_and_assumed_scale_and_suggest():
     non_metric = _tiny_scene(metric=False)
@@ -146,6 +158,24 @@ def test_flood_non_metric_and_assumed_scale_and_suggest():
     rep_assumed = flood_report(sc_ramp, d, sug["default_m"])
     assert rep_assumed["areas_meaningful"] is False
     assert rep_assumed["mpp_assumed"] is True
+
+    # Regression: high p99.5 outlier on flat terrain must not push suggest_levels default past ~15%.
+    flat = np.linspace(0.0, 0.25, h, dtype=np.float32)[:, None]
+    flat = np.repeat(flat, w, axis=1)
+    flat[h - 3:, w - 3:] = 18.5  # high outlier inflates top = p99.5
+    sc_flat = Scene(
+        height=flat.copy(),
+        bare_earth=flat,
+        building=np.zeros((h, w), np.uint8),
+        road=np.zeros((h, w), np.uint8),
+        fuel=np.full((h, w), FUEL_BARE, np.uint8),
+        mpp=1.0,
+        meta={"metric": True, "mpp_assumed": True, "unit_status": "model height units; metres unverified"},
+    )
+    sug_flat = suggest_levels(sc_flat)
+    d_flat, _ = flood_depth(sc_flat, sug_flat["default_m"])
+    wet_flat = float((d_flat > 0.05).mean())
+    assert 0.08 <= wet_flat <= 0.28, f"flat+outlier default_m={sug_flat['default_m']} wet={wet_flat:.3f}"
 
 
 def test_fire_simulation_burn_time_and_labels():

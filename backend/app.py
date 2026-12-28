@@ -14,6 +14,9 @@ import os
 
 from scene_contract import Scene
 
+# Solved once per scene, because it costs a dozen floods and the answer does not change.
+_FLOOD_LEVELS = {}
+
 app = FastAPI(title="AETHER API")
 
 app.add_middleware(
@@ -210,12 +213,11 @@ async def hazards(payload: dict):
     the .npz on disk stays at full resolution for anything that needs it.
     """
     try:
-        from hazards.flood import flood_depth, report as flood_report
+        from hazards.flood import flood_depth, report as flood_report, suggest_levels as flood_suggest
         from hazards import evac as evac_mod
         from scipy import ndimage
 
         scene_id = payload.get("scene_id", "")
-        level = float(payload.get("level", 0.6))
         if not scene_id or "/" in scene_id or ".." in scene_id:
             return JSONResponse(status_code=400, content={"error": "scene_id is required"})
         scene_dir = os.environ.get("AETHER_SCENE_DIR", os.path.join(os.path.dirname(__file__), "scenes"))
@@ -223,6 +225,16 @@ async def hazards(payload: dict):
         if not os.path.exists(path):
             return JSONResponse(status_code=404, content={"error": f"no scene {scene_id}"})
         scene = Scene.load(path)
+
+        # The default level comes from the scene itself: a fixed 0.6 m drowns some tiles and
+        # barely wets others. Solved once per scene, because it costs a few dozen floods.
+        suggested = _FLOOD_LEVELS.get(scene_id)
+        if suggested is None:
+            suggested = flood_suggest(scene)
+            if len(_FLOOD_LEVELS) > 32:
+                _FLOOD_LEVELS.clear()
+            _FLOOD_LEVELS[scene_id] = suggested
+        level = float(payload["level"]) if payload.get("level") is not None else suggested["default_m"]
 
         depth, _ = flood_depth(scene, level)
         h, w = depth.shape
@@ -256,6 +268,7 @@ async def hazards(payload: dict):
         return JSONResponse(content={
             "scene_id": scene_id,
             "level_m": level,
+            "flood_levels": suggested,
             "metric_status": metric_status,
             "grid": {"width": int(dw), "height": int(dh), "values": np.round(depth_small, 2).tolist()},
             "flood": flood_report(scene, depth, level),

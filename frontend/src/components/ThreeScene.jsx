@@ -1186,7 +1186,7 @@ export default function ThreeScene({
                     />
                 )}
                 {hazards && hazards.grid && (
-                    <FloodLayer grid={hazards.grid} dsmGrid={dsmGrid} level={hazards.level_m || 0.6}
+                    <FloodLayer grid={hazards.grid} dsmGrid={dsmGrid} level={hazards.level_m ?? 0.6}
                         toWorld={toWorld} maxH={surfaceNorm} />
                 )}
                 {hazards && hazards.routes && (

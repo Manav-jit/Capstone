@@ -58,7 +58,8 @@ function App() {
   const [sceneObjects, setSceneObjects] = useState([]);
   const [sceneId, setSceneId] = useState(null);
   const [hazards, setHazards] = useState(null);
-  const [hazardLevel, setHazardLevel] = useState(0.6);
+  // null until the scene reports its own relief; the backend then picks the first level.
+  const [hazardLevel, setHazardLevel] = useState(null);
   const fireTimerRef = useRef(null);
   const bldgs = useRef([]);
 
@@ -243,13 +244,17 @@ function App() {
       const r = await fetch(`${apiBase}/hazards`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scene_id: sceneId, level }),
+        body: JSON.stringify(level == null ? { scene_id: sceneId } : { scene_id: sceneId, level }),
       });
       if (!r.ok) throw new Error((await r.json()).error || 'hazard request failed');
       const data = await r.json();
       setHazards(data);
+      if (data.level_m != null) setHazardLevel(data.level_m);
       setShowDsm(true);
-      toast.success(`Scenario at ${level} m: ${data.flood.flooded_pct}% wet, ${data.routes.length} routes. Estimated heights, not a measured level.`);
+      const relief = data.flood_levels?.relief_m;
+      toast.success(`Scenario at ${data.level_m} m: ${data.flood.flooded_pct}% wet, ${data.routes.length} routes.`
+        + (relief != null ? ` Ground here spans ${relief} m, so the level starts from this scene's own relief.` : '')
+        + ' Estimated heights, not a measured level.');
     } catch (err) {
       toast.error(`Hazards failed: ${err.message}`);
     }
@@ -405,7 +410,7 @@ function App() {
             onSceneClick={handleSceneClick}
             exportRef={glbExportRef}
             hazards={hazards}
-            hazardCaveat={hazards ? `SCENARIO, NOT A MEASUREMENT: ${hazardLevel.toFixed(1)} m on estimated heights` : null}
+            hazardCaveat={hazards ? `SCENARIO, NOT A MEASUREMENT: ${(hazardLevel ?? 0.6).toFixed(2)} m on estimated heights` : null}
           />
         </ErrorBoundary>
       </div>
@@ -429,7 +434,7 @@ function App() {
               style={{ background: '#fef3c7', borderColor: '#f59e0b', color: '#7c2d12', fontWeight: 600 }}
               title={hazards.metric_status.caveat}
             >
-              SCENARIO, NOT A MEASUREMENT: {hazardLevel.toFixed(1)} m on estimated heights
+              SCENARIO, NOT A MEASUREMENT: {(hazardLevel ?? 0.6).toFixed(2)} m on estimated heights
               {hazards.metric_status.areas_and_times_meaningful ? '' : ' · pixel size assumed, so areas and travel times mean nothing'}
             </div>
           )}
@@ -447,16 +452,17 @@ function App() {
           {appState === 'ready' && (
             <div className="flex items-center gap-1">
               <input
-                type="range" min="0.1" max="2" step="0.1" value={hazardLevel}
+                type="range" min="0.02" max="2" step="0.02" value={hazardLevel ?? 0.6}
                 onChange={(e) => setHazardLevel(parseFloat(e.target.value))}
-                className="w-16 lg:w-24" title="Water level in metres above the estimated ground"
+                className="w-16 lg:w-24"
+                title={`Water level in metres above the estimated ground. It starts from this scene's own relief${hazards?.flood_levels?.relief_m != null ? ` (ground spans ${hazards.flood_levels.relief_m} m)` : ''}; set it to whatever you want to show.`}
               />
               <button
                 onClick={() => loadHazards(hazardLevel)}
                 className={`glass-button px-2.5 lg:px-4 py-1.5 lg:py-2 rounded-lg text-[11px] lg:text-xs font-semibold ${hazards ? 'active' : ''}`}
                 title="Flood depth and evacuation routes computed on the saved scene, drawn on the 3D terrain. A what-if, not a forecast."
               >
-                {hazards ? `FLOOD ${hazardLevel.toFixed(1)} m (scenario)` : `SHOW FLOOD ${hazardLevel.toFixed(1)} m`}
+                {hazards ? `FLOOD ${(hazardLevel ?? 0.6).toFixed(2)} m (scenario)` : `SHOW FLOOD ${(hazardLevel ?? 0.6).toFixed(2)} m`}
               </button>
             </div>
           )}

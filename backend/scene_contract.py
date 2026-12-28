@@ -308,7 +308,8 @@ def guess_fuel(class_arr, rgb, shape, height=None, building=None, road=None):
 
 def estimate_bare_earth(height, building, road, vegetation=None,
                         ks=(5, 9, 17, 33, 65, 129), tol=0.4, datum_percentile=5.0,
-                        datum_first=True, obstruction_m=3.0, info=None):
+                        datum_first=True, obstruction_m=3.0, info=None,
+                        clip_negative=False):
     """Ground surface: set the datum, then a progressive morphological opening, then fill.
 
     Buildings are masked out of the filter, so a large roof cannot become ground. The
@@ -349,6 +350,14 @@ def estimate_bare_earth(height, building, road, vegetation=None,
                      set. Roads are exempt: a road is ground.
     info             optional dict; receives interpolated_fraction, the share of the tile whose
                      ground was copied from a neighbour rather than observed.
+    clip_negative    raise negative ground to zero (default off). The datum is the tile's 5th
+                     percentile, so a few percent of any tile sits below it; clipping that to
+                     zero made a flat shelf, and the flood over a flat shelf is a cliff: 0% of a
+                     GAMUS tile flooded at 5 cm and 23% at 10 cm, with nothing in between, so the
+                     water slider did nothing and then produced a lake. Keeping the negatives
+                     makes the same slider graded (16, 23, 26, 33, 37, 43, 52, 59% at 5 to 100 cm
+                     on DC_03_26). Nothing is measured differently; the datum is arbitrary and
+                     the surface now says so.
     """
     from scipy import ndimage
 
@@ -394,4 +403,6 @@ def estimate_bare_earth(height, building, road, vegetation=None,
 
     if not datum_first and datum_percentile is not None:
         ground = ground - np.percentile(ground, datum_percentile)
-    return np.clip(ground, 0, None).astype(np.float32)
+    if clip_negative:
+        ground = np.clip(ground, 0, None)
+    return ground.astype(np.float32)

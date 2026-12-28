@@ -43,6 +43,73 @@ def flood_depth(scene, level_m):
     return depth, {"flooded_fraction": float(connected.mean())}
 
 
+def suggest_levels(scene, targets=(0.05, 0.15, 0.35), iters=14):
+    """Water levels that show a water edge on this scene, for the slider's default.
+
+    A fixed default means different things on different ground: 0.6 m drowns 85% of one GAMUS
+    tile and wets 10% of another. These are solved instead: each is the level at which that
+    share of the tile floods, by bisection on the real flood, connectivity included. The
+    default takes the middle target.
+
+    This only works because the ground surface keeps its values below the datum; while it was
+    clipped flat at zero the flooded share jumped from 0% to 23% between 5 cm and 10 cm and no
+    level corresponded to a small flood. See estimate_bare_earth(clip_negative=...).
+
+    A display default, not a forecast and not a choice about the truth: the level is still
+    applied to estimated heights, still a scenario, and any level can be set by hand. What it
+    buys is that the first thing drawn shows a water edge instead of a lake or a dry tile.
+    """
+    g = np.asarray(scene.bare_earth, np.float32)
+    g = g[np.isfinite(g)]
+    if g.size == 0 or not scene.meta.get("metric", True):
+        return {"default_m": 0.6, "presets_m": [0.3, 0.6, 1.0], "top_m": None,
+                "basis": "no metric ground surface in this scene; the fixed 0.3 / 0.6 / 1.0 m levels"}
+
+    def flooded(level):
+        d, _ = flood_depth(scene, level)
+        return float((d > 0.05).mean())
+
+    top = float(np.percentile(g, 99.5))
+    if top <= 0.05:
+        top = 0.05
+    levels = []
+    for t in targets:
+        if flooded(top) <= t:
+            levels.append(round(max(0.02, top), 2))
+            continue
+        lo, hi = float(g.min()) - 0.05, top
+        for _ in range(iters):
+            mid = 0.5 * (lo + hi)
+            if flooded(mid) < t:
+                lo = mid
+            else:
+                hi = mid
+        levels.append(round(max(0.02, 0.5 * (lo + hi)), 2))
+    # A solved level can still be dry if the scene's flood jumps: on flat ground the water
+    # goes from nothing to half the tile between two adjacent levels. Make sure the default
+    # at least shows water, so the first view is not an empty tile with a slider that looks
+    # broken. The jump itself is reported rather than hidden.
+    ladder = [round(top * i / 60, 3) for i in range(1, 61)]
+    first_visible = next((l for l in ladder if flooded(l) >= 0.03), None)
+    if first_visible is not None:
+        levels = sorted({round(max(l, first_visible), 2) for l in levels})
+        while len(levels) < len(targets):
+            levels.append(round(levels[-1] * 1.6, 2))
+    jump = None
+    if first_visible is not None:
+        jump = round(100 * (flooded(first_visible) - flooded(max(0.0, first_visible - top / 60))), 1)
+    return {
+        "default_m": levels[len(levels) // 2],
+        "presets_m": levels,
+        "targets": list(targets),
+        "first_visible_m": first_visible,
+        "jump_points": jump,
+        "top_m": round(top, 2),
+        "basis": ("each level is the height at which that share of this tile floods, solved on "
+                  "the scene itself. A display default on estimated heights, not a forecast"),
+    }
+
+
 def report(scene, depth, level_m):
     d = depth
     wet = d > 0.05

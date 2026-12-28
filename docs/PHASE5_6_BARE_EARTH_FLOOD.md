@@ -76,3 +76,43 @@ python3 hazards/stub.py scenes/tile.npz
 
 Bare-earth experiment: `capstone/phase5/bare_earth.py`. Flood panel:
 `capstone/phase2/flood_panel.py`.
+
+## Change 28 Dec 2026: datum before the filter, and what counts as obstruction
+
+The bare earth was biased high on ground next to trees, and the flood inherited it. Two causes,
+both fixed in `backend/scene_contract.py:estimate_bare_earth`.
+
+**The datum was set after the filter.** The 5th percentile of the finished surface was
+subtracted at the end, so the opening ran on a surface still carrying the height model's +3.6 m
+ground bias, and the "above 3 m" obstruction threshold meant 3 m above an arbitrary zero rather
+than 3 m above this tile's ground. The datum is now subtracted first.
+
+**The obstruction mask trusted the fuel label.** Only pixels the fuel rule called vegetation
+could be canopy, so a crown the rule missed (dark canopy, a crown over a roof) stayed a fill
+donor, and the fill copied that crown into the ground under the trees. Measured on GAMUS tiles,
+the bare earth at open pixels within 10 px of canopy read 2.7 to 5.1 m, against 0.5 to 0.6 m far
+from it. Anything non-road standing more than 3 m above the datum is now obstructed, whatever
+the colour rule says. Roads are exempt: a road is ground.
+
+Measured on 8 GAMUS test tiles with an AGL label, scored only where the label calls true ground
+(AGL below 1 m, not building), where the surface should read about zero
+(`evaluation/bare_earth_fill.py`, output `evaluation/bare_earth_fill.json`):
+
+| | before | after |
+| --- | --- | --- |
+| median error | 0.35 m | **0.13 m** |
+| mean error | 1.11 m | **0.97 m** |
+| p95 error | 4.40 m | 4.28 m |
+| tiles improved | | 8 of 8 |
+
+Flood extent moves with it, which is the point: at a 0.3 m level it rises on 7 of the 8 tiles
+and falls on the one whose surface had been too low (DC_17_25, ground error 2.40 m to 0.15 m),
+so this corrects in both directions rather than shifting everything down.
+
+What it does not fix: ground under canopy and under buildings is interpolated from the nearest
+remaining ground, never observed. On a typical DC tile that is about two thirds of the surface.
+The scene JSON now carries `bare_earth_interpolated_pct` so a reader can see how much of the
+ground under a given scene was invented, and `bare_earth_method` says the same in words. On a
+heavily wooded tile almost the whole surface is interpolated, and the flood there inherits it.
+
+`estimate_bare_earth(..., datum_first=False)` reproduces the earlier behaviour on the same tile.

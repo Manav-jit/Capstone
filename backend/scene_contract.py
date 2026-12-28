@@ -100,7 +100,9 @@ class Scene:
             road = (class_arr == CLASS_ROAD).astype(np.uint8)
 
         fuel = guess_fuel(class_arr, rgb, shape, height=height, building=building, road=road)
-        bare = estimate_bare_earth(height, building, road, vegetation=(fuel == FUEL_VEGETATION))
+        bare_info = {}
+        bare = estimate_bare_earth(height, building, road, vegetation=(fuel == FUEL_VEGETATION),
+                                   info=bare_info)
 
         m = {
             "schema": SCHEMA_NAME,
@@ -111,8 +113,9 @@ class Scene:
             "unit_status": unit_status,
             "metric": bool(unit == "metres_above_ground"),
             "scale_status": "assumed: metres per pixel supplied by the caller",
-            "bare_earth_method": "progressive morphological opening on the surface with buildings and canopy masked out, filled from nearest ground, datum set at the 5th percentile of the tile",
+            "bare_earth_method": "datum set at the 5th percentile first, then a progressive morphological opening with buildings and everything non-road standing more than 3 m above that datum masked out, filled from the nearest remaining ground. Ground under canopy and under buildings is interpolated, not observed",
             "fuel_method": "v1: building and road masks, canopy from height above 3 m, then colour for open ground",
+            "bare_earth_interpolated_pct": round(100 * bare_info.get("interpolated_fraction", 0.0), 1),
             "has_classes": class_arr is not None,
             "has_rgb": rgb is not None,
         }
@@ -304,33 +307,66 @@ def guess_fuel(class_arr, rgb, shape, height=None, building=None, road=None):
 
 
 def estimate_bare_earth(height, building, road, vegetation=None,
-                        ks=(5, 9, 17, 33, 65, 129), tol=0.4, datum_percentile=5.0):
-    """Ground surface: progressive morphological opening, then a datum shift.
+                        ks=(5, 9, 17, 33, 65, 129), tol=0.4, datum_percentile=5.0,
+                        datum_first=True, obstruction_m=3.0, info=None):
+    """Ground surface: set the datum, then a progressive morphological opening, then fill.
 
-    Buildings are masked out of the filter first, so a large roof cannot become ground.
-    The opening then runs with a growing window and stops when widening stops changing
-    the surface; that removes objects narrower than the window, including roofs the mask
-    missed and tree crowns. Building pixels take the value of the nearest remaining
+    Buildings are masked out of the filter, so a large roof cannot become ground. The
+    opening then runs with a growing window and stops when widening stops changing the
+    surface; that removes objects narrower than the window, including roofs the mask
+    missed and tree crowns. Obstructed pixels take the value of the nearest remaining
     ground pixel.
 
-    The last step subtracts the tile's 5th percentile, so open ground reads about zero.
-    That matters because the height model carries a positive ground bias (measured at
-    +3.6 m on open ground in PHASE1_BASELINE.md) and a flood drawn on a surface 3 m too
-    high would under-report the water everywhere. The assumption is recorded in
-    meta.bare_earth_method: this sets a datum, it does not verify metres.
+    The datum is subtracted before the filter, not after it (changed 28 Dec 2026). The
+    height model carries a positive ground bias, measured at about +3.6 m on open ground in
+    PHASE1_BASELINE.md, and a flood drawn on a surface 3 m too high under-reports the water
+    everywhere. Shifting first does two things: it puts open ground near zero before
+    anything is decided about what is ground, and it makes the obstruction threshold mean
+    "3 m above this tile's ground" rather than "3 m above an arbitrary zero".
 
-    Measured on 8 GAMUS tiles, scored only where the label calls true ground:
-    median |error| 0.44 m, mean 2.67 m (the v0 minimum filter scored 0.51 / 3.99).
-    Under canopy it is still wrong: canopy sits at 10 m on average.
+    What was wrong before. The obstruction mask trusted the vegetation label: only pixels
+    the fuel rule called vegetation could be canopy. Where the rule missed a crown (dark
+    canopy, a crown over a roof) the pixel stayed a fill donor, and the fill then copied
+    that crown into the ground under the trees. Measured on GAMUS tiles, the bare earth at
+    open pixels within 10 px of canopy read 2.7 to 5.1 m, against 0.5 to 0.6 m far from it.
+    Obstructing anything non-road above the threshold fixes the donor set without needing a
+    better fuel map.
+
+    Measured on 8 GAMUS test tiles with an AGL label, scored only where the label calls true
+    ground (AGL below 1 m, not building), where the surface should read about zero:
+
+        median |error| 0.35 m -> 0.13 m      mean |error| 1.11 m -> 0.97 m
+        better on 8 of 8 tiles
+
+    Flood extent at 0.3 m changes with it, up on most tiles and down on the one whose surface
+    had been too low, so this is a correction in both directions rather than a constant
+    shift. Ground under canopy and under buildings is interpolated, not observed: the scene
+    meta says so, and nothing here claims otherwise.
+
+    datum_first      set the datum before the filter (default). False reproduces the earlier
+                     behaviour, kept so the two can be compared on the same tile.
+    obstruction_m    what counts as standing above the ground, in metres, once the datum is
+                     set. Roads are exempt: a road is ground.
+    info             optional dict; receives interpolated_fraction, the share of the tile whose
+                     ground was copied from a neighbour rather than observed.
     """
     from scipy import ndimage
 
     h = np.asarray(height, np.float32)
+    if datum_first and datum_percentile is not None:
+        h = h - np.percentile(h, datum_percentile)
+
     occ = building > 0
-    # Canopy is masked out of the filter as well as buildings. Without this the opening
-    # reports the underside of the trees as ground, which measured 10 m too high.
-    if vegetation is not None:
+    if datum_first:
+        above = h > obstruction_m
+        if road is not None:
+            above = above & (np.asarray(road) == 0)
+        occ = occ | above
+    elif vegetation is not None:
+        # Canopy is masked out of the filter as well as buildings. Without this the opening
+        # reports the underside of the trees as ground, which measured 10 m too high.
         occ = occ | (np.asarray(vegetation, bool) & (h > 3.0))
+
     cost = np.where(occ, np.inf, h)
 
     prev = None
@@ -353,7 +389,9 @@ def estimate_bare_earth(height, building, road, vegetation=None,
     if occ.any():
         ind = ndimage.distance_transform_edt(occ, return_distances=False, return_indices=True)
         ground = ground[tuple(ind)]
+    if info is not None:
+        info["interpolated_fraction"] = float(occ.mean())
 
-    if datum_percentile is not None:
+    if not datum_first and datum_percentile is not None:
         ground = ground - np.percentile(ground, datum_percentile)
     return np.clip(ground, 0, None).astype(np.float32)

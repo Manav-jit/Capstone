@@ -35,7 +35,7 @@ import h5py
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import Dataset
+from torch.utils.data import DataLoader, Dataset, RandomSampler
 from transformers import SegformerForSemanticSegmentation
 
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
@@ -51,19 +51,34 @@ def read_h5(path):
 
 
 class GamusTiles(Dataset):
-    def __init__(self, files, crop=256, augment=True):
+    def __init__(self, files, crop=256, augment=True, cache=False, normalize=True):
         self.files = files
         self.crop = crop
         self.augment = augment
+        self.normalize = normalize
+        self._cache = None
+        if cache:
+            t0 = time.time()
+            self._cache = []
+            for p in files:
+                rgb = read_h5(p).astype(np.uint8, copy=False)
+                cls = read_h5(p.replace("_RGB.h5", "_CLS.h5")).astype(np.uint8, copy=False)
+                self._cache.append((rgb, cls))
+            mb = sum(r.nbytes + c.nbytes for r, c in self._cache) / (1024 * 1024)
+            print(f"cached {len(files)} tiles in RAM ({mb:.0f} MB) in {time.time() - t0:.1f}s",
+                  flush=True)
 
     def __len__(self):
         return len(self.files)
 
     def __getitem__(self, i):
-        rgb_path = self.files[i]
-        cls_path = rgb_path.replace("_RGB.h5", "_CLS.h5")
-        rgb = read_h5(rgb_path).astype(np.float32) / 255.0
-        cls = read_h5(cls_path).astype(np.int64)
+        if self._cache is not None:
+            rgb, cls = self._cache[i]
+        else:
+            rgb_path = self.files[i]
+            cls_path = rgb_path.replace("_RGB.h5", "_CLS.h5")
+            rgb = read_h5(rgb_path).astype(np.uint8, copy=False)
+            cls = read_h5(cls_path).astype(np.uint8, copy=False)
         h, w = cls.shape
         c = min(self.crop, h, w)
         if self.augment:
@@ -79,8 +94,12 @@ class GamusTiles(Dataset):
         else:
             y, x = (h - c) // 2, (w - c) // 2
             rgb, cls = rgb[y:y + c, x:x + c], cls[y:y + c, x:x + c]
-        x_t = torch.from_numpy(((rgb - MEAN) / STD).transpose(2, 0, 1).copy())
-        return x_t, torch.from_numpy(cls.copy())
+        if self.normalize:
+            rgb_f = rgb.astype(np.float32) * (1.0 / 255.0)
+            x_t = torch.from_numpy(((rgb_f - MEAN) / STD).transpose(2, 0, 1).copy())
+            return x_t, torch.from_numpy(cls.astype(np.int64, copy=True))
+        x_t = torch.from_numpy(np.ascontiguousarray(rgb.transpose(2, 0, 1)))
+        return x_t, torch.from_numpy(np.ascontiguousarray(cls))
 
 
 def build_model():
@@ -134,23 +153,35 @@ def tile_iou(pred, target, n=NUM_CLASSES):
     return out, round(float(np.mean(vals)), 3) if vals else None
 
 
-def predict_tile(model, x, crop, device=None):
-    """Slide non-overlapping crop windows over the whole tile and stitch the labels."""
+def predict_tile(model, x, crop, device=None, use_amp=False, mean_t=None, std_t=None):
+    """Batch all non-overlapping crop windows of a tile into one forward pass and stitch."""
     if device is None:
         device = next(model.parameters()).device
     _, h, w = x.shape
-    pred = np.zeros((h, w), np.uint8)
+    patches = []
+    coords = []
     for y in range(0, h, crop):
         for xx in range(0, w, crop):
             y0, y1 = y, min(y + crop, h)
             x0, x1 = xx, min(xx + crop, w)
-            patch = x[:, y0:y1, x0:x1][None].to(device)
-            ph, pw = patch.shape[-2], patch.shape[-1]
+            patch = x[:, y0:y1, x0:x1]
+            ph, pw = y1 - y0, x1 - x0
             if ph < crop or pw < crop:
-                patch = F.pad(patch, (0, crop - pw, 0, crop - ph), mode="replicate")
-            logits = model(pixel_values=patch).logits
-            logits = F.interpolate(logits, size=(ph, pw), mode="bilinear", align_corners=False)
-            pred[y0:y1, x0:x1] = logits.argmax(1)[0].cpu().numpy()
+                patch = F.pad(patch[None], (0, crop - pw, 0, crop - ph), mode="replicate")[0]
+            patches.append(patch)
+            coords.append((y0, y1, x0, x1, ph, pw))
+
+    batch = torch.stack(patches).to(device, non_blocking=True)
+    if mean_t is not None and std_t is not None:
+        batch = (batch.float().mul_(1.0 / 255.0) - mean_t) / std_t
+    with torch.inference_mode(), torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+        logits = model(pixel_values=batch).logits
+        logits = F.interpolate(logits, size=(crop, crop), mode="bilinear", align_corners=False)
+    preds = logits.argmax(1).to(torch.uint8).cpu().numpy()
+
+    pred = np.zeros((h, w), np.uint8)
+    for p, (y0, y1, x0, x1, ph, pw) in zip(preds, coords):
+        pred[y0:y1, x0:x1] = p[:ph, :pw]
     return pred
 
 
@@ -180,6 +211,14 @@ def main():
     ap.add_argument("--warmup-frac", type=float, default=0.1)
     ap.add_argument("--class-weights", default="none", choices=["none", "inv"])
     ap.add_argument("--eval", default="full", choices=["full", "center"])
+    ap.add_argument("--amp", action=argparse.BooleanOptionalAction, default=None,
+                    help="use FP16 mixed precision on CUDA (default: auto-enabled on CUDA)")
+    ap.add_argument("--cache", action="store_true",
+                    help="preload training tiles as uint8 in RAM (~1.6 GB for 400 GAMUS tiles)")
+    ap.add_argument("--num-workers", type=int, default=0,
+                    help="DataLoader worker processes when not using --cache")
+    ap.add_argument("--log-every", type=int, default=0,
+                    help="print loss every N steps (0 = auto: 50 for long runs, 1 for short)")
     ap.add_argument("--out", default="seg6_smoke.pt")
     args = ap.parse_args()
 
@@ -192,12 +231,28 @@ def main():
     torch.manual_seed(0)
     np.random.seed(0)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"device: {device}", flush=True)
+    use_amp = (device.type == "cuda") if args.amp is None else (args.amp and device.type == "cuda")
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
+    mean_t = torch.from_numpy(MEAN).to(device).view(1, 3, 1, 1)
+    std_t = torch.from_numpy(STD).to(device).view(1, 3, 1, 1)
+    print(f"device: {device} | amp: {use_amp} | cache: {args.cache} | workers: {args.num_workers}",
+          flush=True)
+
     model = build_model().to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr)
-    ds = GamusTiles(train, crop=args.crop, augment=True)
+    if device.type == "cuda":
+        try:
+            opt = torch.optim.AdamW(model.parameters(), lr=args.lr, fused=True)
+        except (TypeError, RuntimeError):
+            opt = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    else:
+        opt = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+
+    ds = GamusTiles(train, crop=args.crop, augment=True, cache=args.cache, normalize=False)
 
     total = args.epochs * args.steps_per_epoch
+    log_every = args.log_every or (50 if total >= 200 else 1)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: warmup_cosine(s, total, args.warmup_frac))
 
@@ -207,60 +262,108 @@ def main():
         print("class weights:", {CLASS_NAMES[c]: round(float(weight[c]), 2)
                                  for c in range(1, NUM_CLASSES)}, flush=True)
 
+    loader = None
+    if args.num_workers > 0 and not args.cache:
+        sampler = RandomSampler(ds, replacement=True, num_samples=args.steps_per_epoch * args.batch)
+        loader = DataLoader(
+            ds, batch_size=args.batch, sampler=sampler,
+            num_workers=args.num_workers, pin_memory=(device.type == "cuda"),
+            persistent_workers=True,
+        )
+
+    if device.type == "cuda":
+        torch.cuda.synchronize()
     t0 = time.time()
     step = 0
     for epoch in range(args.epochs):
         model.train()
+        if loader is not None:
+            batch_iter = iter(loader)
+        else:
+            batch_iter = None
         for _ in range(args.steps_per_epoch):
-            idx = np.random.randint(0, len(ds), args.batch)
-            batch = [ds[i] for i in idx]
-            x = torch.stack([b[0] for b in batch]).to(device)
-            y = torch.stack([b[1] for b in batch]).to(device)
-            out = model(pixel_values=x).logits
-            out = F.interpolate(out, size=y.shape[-2:], mode="bilinear", align_corners=False)
-            loss = F.cross_entropy(out, y, ignore_index=0, weight=weight)
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
+            if batch_iter is not None:
+                xu, yu = next(batch_iter)
+            else:
+                idx = np.random.randint(0, len(ds), args.batch)
+                batch = [ds[i] for i in idx]
+                xu = torch.stack([b[0] for b in batch])
+                yu = torch.stack([b[1] for b in batch])
+                if device.type == "cuda":
+                    xu = xu.pin_memory()
+                    yu = yu.pin_memory()
+            x = (xu.to(device, non_blocking=True).float().mul_(1.0 / 255.0) - mean_t) / std_t
+            y = yu.to(device, non_blocking=True, dtype=torch.long)
+
+            opt.zero_grad(set_to_none=True)
+            with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                out = model(pixel_values=x).logits
+                out = F.interpolate(out, size=y.shape[-2:], mode="bilinear", align_corners=False)
+                loss = F.cross_entropy(out, y, ignore_index=0, weight=weight)
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
             sched.step()
             step += 1
-            print(f"epoch {epoch} step {step}/{total} loss {loss.item():.3f} "
-                  f"lr {sched.get_last_lr()[0]:.2e} {(time.time() - t0) / step:.2f}s/step",
-                  flush=True)
+            if step == 1 or step % log_every == 0 or step == total:
+                print(f"epoch {epoch} step {step}/{total} loss {loss.item():.3f} "
+                      f"lr {sched.get_last_lr()[0]:.2e} {(time.time() - t0) / step:.3f}s/step",
+                      flush=True)
+    if device.type == "cuda":
+        torch.cuda.synchronize()
     train_secs = time.time() - t0
+    print(f"training finished in {train_secs / 60.0:.2f} min ({train_secs / max(step, 1):.3f}s/step)",
+          flush=True)
 
     results = {"tiles_train": len(train), "tiles_val": len(val), "crop": args.crop,
                "batch": args.batch, "steps": step, "lr": args.lr,
                "warmup_frac": args.warmup_frac, "class_weights": args.class_weights,
                "pretrained": PRETRAINED, "eval": args.eval, "device": str(device),
+               "amp": use_amp, "cache": args.cache, "num_workers": args.num_workers,
                "train_seconds": round(train_secs, 1),
-               "seconds_per_step": round(train_secs / max(step, 1), 2)}
+               "seconds_per_step": round(train_secs / max(step, 1), 3)}
 
     if val:
+        tv0 = time.time()
         model.eval()
         cm = np.zeros((NUM_CLASSES, NUM_CLASSES), np.float64)
         present = {CLASS_NAMES[c]: 0 for c in range(1, NUM_CLASSES)}
         centre = []
-        with torch.no_grad():
+        with torch.inference_mode():
             for v in val:
-                ds_v = GamusTiles([v], crop=args.crop, augment=False)
-                x, y = ds_v[0]
+                rgb = read_h5(v).astype(np.uint8, copy=False)
+                tgt = read_h5(v.replace("_RGB.h5", "_CLS.h5")).astype(np.int64, copy=False)
+                h, w = tgt.shape
+                c = min(args.crop, h, w)
+                y0, x0 = (h - c) // 2, (w - c) // 2
+                x_c = torch.from_numpy(
+                    np.ascontiguousarray(rgb[y0:y0 + c, x0:x0 + c].transpose(2, 0, 1))
+                )[None].to(device, non_blocking=True)
+                y_c = tgt[y0:y0 + c, x0:x0 + c]
+
                 if args.eval == "full":
                     # the whole tile, not a centre crop
-                    rgb = read_h5(v).astype(np.float32) / 255.0
-                    x_full = torch.from_numpy(((rgb - MEAN) / STD).transpose(2, 0, 1).copy())
-                    tgt = read_h5(v.replace("_RGB.h5", "_CLS.h5")).astype(np.int64)
-                    pred = predict_tile(model, x_full, args.crop, device=device)
+                    x_full = torch.from_numpy(np.ascontiguousarray(rgb.transpose(2, 0, 1)))
+                    pred = predict_tile(model, x_full, args.crop, device=device,
+                                        use_amp=use_amp, mean_t=mean_t, std_t=std_t)
                     accumulate(cm, pred, tgt)
-                    for c in range(1, NUM_CLASSES):
-                        if (tgt == c).any():
-                            present[CLASS_NAMES[c]] += 1
-                logits = model(pixel_values=x[None].to(device)).logits
-                logits = F.interpolate(logits, size=y.shape[-2:], mode="bilinear",
-                                       align_corners=False)
-                iou, miou = tile_iou(logits.argmax(1)[0].cpu().numpy(), y.numpy())
+                    for cls_id in range(1, NUM_CLASSES):
+                        if (tgt == cls_id).any():
+                            present[CLASS_NAMES[cls_id]] += 1
+
+                x_cg = (x_c.float().mul_(1.0 / 255.0) - mean_t) / std_t
+                with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+                    logits = model(pixel_values=x_cg).logits
+                    logits = F.interpolate(logits, size=(c, c), mode="bilinear",
+                                           align_corners=False)
+                iou, miou = tile_iou(logits.argmax(1)[0].cpu().numpy(), y_c)
                 centre.append({"tile": os.path.basename(v), "miou": miou, "per_class": iou})
 
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        val_secs = time.time() - tv0
+        print(f"validation finished in {val_secs:.1f}s ({len(val)} tiles)", flush=True)
+        results["val_seconds"] = round(val_secs, 1)
         results["val_centre_crop_per_tile"] = centre
         centre_vals = [t["miou"] for t in centre if t["miou"] is not None]
         results["val_centre_crop_mean_miou"] = (

@@ -1,14 +1,12 @@
-"""Fire: a cellular automaton over the scene's fuel classes.
+"""Fire: a cellular-automaton simulation over the scene's coarse rules-based fuel classes.
 
     python hazards/fire.py scene.npz photo.png out.png --moisture normal --wind-speed 5 --wind-dir 225
 
 Each burning cell tries to ignite its eight neighbours. The chance depends on the fuel in
 the receiving cell, the moisture setting, the slope between the two cells, and whether the
-neighbour is downwind. There is no fire physics here and no calibration: the numbers are a
-what-if, and the report should call it that.
-
-The one thing this gets right that a picture cannot: a green field and a dry one look the
-same in an image, so the moisture slider stands in for what the pixels do not show.
+neighbour is downwind. Fuel load and moisture are not visible in a single image, and there
+is no fire physics or calibration here: this is a labelled simulation over guessed fuel on
+an estimated surface, never a physical model or forecast.
 """
 import argparse
 import json
@@ -21,6 +19,7 @@ from PIL import Image, ImageDraw
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scene_contract import Scene, FUEL_VEGETATION, FUEL_CROP, FUEL_BARE, FUEL_BUILT, FUEL_WATER  # noqa: E402
+from hazards import scene_labels  # noqa: E402
 
 # Base spread probability per step for each fuel class.
 FUEL_SPREAD = {
@@ -34,14 +33,18 @@ MOISTURE = {"dry": 1.35, "normal": 1.0, "wet": 0.55}
 
 
 def simulate(scene, steps=180, step_seconds=10, moisture="normal", wind_speed=5.0,
-             wind_dir=225.0, ignitions=None, seed=0):
+             wind_dir=225.0, ignitions=None, seed=0, return_burn_time=False):
     """wind_dir in degrees clockwise from north; wind_speed in m/s.
 
     One step is one fire-front advance of about one pixel, so the front travels roughly
     mpp / step_seconds metres per second. At 0.33 m and 10 s that is 2 m/min, the right
     order for a surface fire in light fuel. The step is a modelling choice, not a
-    measurement, and the report should say so.
+    measurement, and the report says so.
+
+    Returns (stats, burned) by default, or (stats, burned, burn_time_min) when
+    return_burn_time=True. burn_time_min is float32 minutes since ignition (NaN unburned).
     """
+    labels = scene_labels(scene)
     rng = np.random.default_rng(seed)
     fuel = scene.fuel
     spread = np.zeros_like(fuel, np.float32)
@@ -49,7 +52,7 @@ def simulate(scene, steps=180, step_seconds=10, moisture="normal", wind_speed=5.
         spread[fuel == k] = v
     spread *= MOISTURE.get(moisture, 1.0)
 
-    # Slope: fire runs uphill. Gradient of the bare earth, in metres per metre.
+    # Slope: fire runs uphill. Gradient of the bare earth, in model height units per pixel*mpp.
     gy, gx = np.gradient(scene.bare_earth, scene.mpp)
     slope = np.hypot(gx, gy)
 
@@ -60,13 +63,21 @@ def simulate(scene, steps=180, step_seconds=10, moisture="normal", wind_speed=5.
 
     burning = np.zeros(fuel.shape, bool)
     burned = np.zeros(fuel.shape, bool)
+    burn_time = np.full(fuel.shape, np.nan, np.float32)
     if ignitions is None:
         # Default: the largest block of vegetation, lit in its middle.
         veg = fuel == FUEL_VEGETATION
         from scipy import ndimage
         lab, n = ndimage.label(veg)
         if not n:
-            return {"error": "no vegetation to burn"}, None
+            err = {
+                "error": "no vegetation to burn",
+                "is_simulation": True,
+                "simulation_label": ("cellular-automaton simulation on coarse rules-based fuel "
+                                     "classes and estimated bare-earth surface (not a forecast)"),
+                **labels,
+            }
+            return (err, None, None) if return_burn_time else (err, None)
         sizes = ndimage.sum(veg, lab, range(1, n + 1))
         biggest = int(np.argmax(sizes)) + 1
         ys, xs = np.nonzero(lab == biggest)
@@ -75,6 +86,7 @@ def simulate(scene, steps=180, step_seconds=10, moisture="normal", wind_speed=5.
     else:
         for (x, y) in ignitions:
             burning[max(0, y - 2):y + 3, max(0, x - 2):x + 3] = True
+    burn_time[burning] = 0.0
 
     offsets = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
     history = []
@@ -91,11 +103,12 @@ def simulate(scene, steps=180, step_seconds=10, moisture="normal", wind_speed=5.
         new &= ~burned
         if not new.any():
             break
+        burn_time[new] = np.float32((step + 1) * step_seconds / 60.0)
         burning = new
         history.append(int(burned.sum()))
     burned |= burning
     buildings = scene.building > 0
-    return {
+    stats = {
         "steps_run": len(history) + 1,
         "step_seconds": step_seconds,
         "simulated_minutes": round((len(history) + 1) * step_seconds / 60.0, 1),
@@ -106,8 +119,19 @@ def simulate(scene, steps=180, step_seconds=10, moisture="normal", wind_speed=5.
         "burned_pct": round(100 * float(burned.mean()), 2),
         "burned_area_m2": round(float(burned.sum() * scene.mpp ** 2), 1),
         "building_pixels_burned_pct": round(100 * float((burned & buildings).sum()) / max(1, int(buildings.sum())), 1),
-        "note": "cellular spread over estimated fuel classes; a what-if, not a forecast",
-    }, burned
+        "is_simulation": True,
+        "simulation_label": ("cellular-automaton simulation on coarse rules-based fuel classes "
+                             "and estimated bare-earth surface (not a physical fire model or forecast)"),
+        "fuel_source": scene.meta.get("fuel_method", "coarse rules-based fuel classes"),
+        "surface_source": "estimated bare_earth surface from a single image",
+        "moisture_note": "user-selected preset; fuel moisture is not visible in a single optical image",
+        "step_time_note": "step_seconds is a modelling choice, not a measured spread rate",
+        "has_burn_time_map": True,
+        **labels,
+        "note": ("cellular-automaton simulation over coarse rules-based fuel classes and estimated "
+                 "bare-earth surface; a what-if, not a physical model or forecast"),
+    }
+    return (stats, burned, burn_time) if return_burn_time else (stats, burned)
 
 
 def render(scene, photo, burned, path, title):

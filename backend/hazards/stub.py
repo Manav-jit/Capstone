@@ -1,10 +1,10 @@
-"""Stub hazard: proves a saved scene loads outside the app.
+"""Scene-contract smoke test (not a hazard model): proves a saved scene loads outside the app.
 
     python hazards/stub.py out/tile.npz
 
-Reports the same bounds and scale the viewer would, so a mismatch between what
-the model wrote and what a hazard reads shows up immediately instead of inside a
-flood map three weeks later.
+Reports the same bounds, scale and honesty labels the viewer would, so a mismatch between
+what the model wrote and what a hazard reads shows up immediately instead of inside a flood
+map three weeks later.
 """
 import json
 import os
@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scene_contract import Scene, FUEL_NAMES  # noqa: E402
+from hazards import scene_labels  # noqa: E402
 
 
 def main():
@@ -30,7 +31,10 @@ def main():
         "building_pct": round(100 * s["building_fraction"], 1),
         "road_pct": round(100 * s["road_fraction"], 1),
         "fuel": {k: round(100 * v, 1) for k, v in s["fuel_fractions"].items()},
+        "unit": s["unit"],
+        **scene_labels(scene),
         "problems": s["problems"],
+        "note": "scene-contract loader smoke test only; not a hazard simulation",
     }, indent=1))
 
 

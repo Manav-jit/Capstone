@@ -1,5 +1,7 @@
 # Option 3: Implicit Grass Background (Backup Plan)
 
+> **Historical note (SIH26 UI experiment).** Main source of truth: [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md). Note that in the current `backend/scene_contract.py`, class `150` is **`CLASS_ROAD`**, not `"grass"`.
+
 If the geometric subtraction (Shapely) method proves too slow, complex, or creates rendering artifacts with complex polygons, we will fall back to this implicit grass method.
 
 ## Steps to Implement:

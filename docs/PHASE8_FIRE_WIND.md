@@ -1,7 +1,14 @@
 # Phase 8: fire and wind
 
+> **Source of truth:** [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md) Sections 2.5, 4, and 7. Both fire and wind are **labelled simulations**, not physical models, forecasts, or probabilities. Fuel load and moisture are invisible in one image; heights are unverified estimates.
+
 Both read the same scene contract as the flood and the routes, and both are simulations.
 Neither is a forecast and neither is a probability. Say that in the report and on the slide.
+
+> **Known code gaps (flagged, not yet changed in code):**
+> - Both `fire.py` and `wind.py` are currently CLI-only and not yet wired into `POST /hazards` in `backend/app.py`.
+> - `backend/hazards/wind.py` still computes dynamic pressure (`q_kpa = 0.5 * rho * V^2`) and damage-class thresholds (`none/minor/major/destroyed`). Per brief Section 2.5 and 7, wind output must be presented as a **ranking of relative exposure, not a pressure**.
+> - Ensure the frontend does **not** run its own separate fire spread computation ("two fire models in one app is the classic failure mode").
 
 ## Fire, `backend/hazards/fire.py`
 
@@ -35,17 +42,18 @@ crown fire, no suppression.
 
 ## Wind, `backend/hazards/wind.py`
 
-A base wind the user sets, plus one vortex so the field has structure. The gust at each
-building is turned into a pressure, `0.5 rho V^2`, multiplied by an exposure factor from
-the estimated height and roof area, and cut into four damage classes.
+A base wind the user sets, plus one vortex so the field has structure. The current CLI script
+(`backend/hazards/wind.py`) computes `0.5 rho V^2` multiplied by an exposure factor from the
+estimated height and roof area, and cuts it into four damage classes. **Per the project brief,
+treat this strictly as a relative exposure ranking, NOT a real wind pressure or damage
+forecast**, because the height input is an unverified estimate.
 
-On DC_10_20 at 45 m/s from 225 degrees with the default vortex: max gust 60.7 m/s, and of
-41 buildings, 3 none, 32 minor, 5 major, 1 destroyed.
+Historical CLI snapshot on DC_10_20 at 45 m/s from 225 degrees with the default vortex: max gust
+60.7 m/s, and of 41 buildings, 3 none, 32 minor, 5 major, 1 destroyed.
 
 Honest limits: the vortex is a shape someone chose. The exposure factor is a rule of
 thumb. Building stock, construction and age are not in the image and are not modelled. This
-is a visual for "what a 45 m/s wind would do to this town", and the moment it is presented
-as a risk number it becomes a lie.
+is a simulation for comparing relative exposure, never a pressure measurement or risk number.
 
 ## Running both
 

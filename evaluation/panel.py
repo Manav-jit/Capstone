@@ -11,7 +11,7 @@ import h5py
 import numpy as np
 from PIL import Image
 
-from eval_heights import WEIGHTS, load_model, predict, read_h5
+from eval_heights import DEFAULT_WEIGHTS, load_model, predict, read_h5
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "..", "data", "gamus")
@@ -43,7 +43,7 @@ def main():
     args = ap.parse_args()
 
     os.makedirs(OUT, exist_ok=True)
-    model = load_model(WEIGHTS)
+    model = load_model(DEFAULT_WEIGHTS)
     manifest = {m["tile"]: m for m in json.load(open(os.path.join(DATA, "manifest_test.json")))}
     rows = {json.loads(l)["tile"]: json.loads(l) for l in open(os.path.join(HERE, "results", "heights.jsonl"))}
 

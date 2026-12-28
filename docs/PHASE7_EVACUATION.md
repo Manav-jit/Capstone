@@ -1,5 +1,7 @@
 # Phase 7: evacuation routes on the extracted road graph
 
+> **Source of truth:** [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md) Sections 2.6, 4, and 7. This is **geometric routing only** — no vehicle model, no road width-to-speed conversion (closed), no capacity, no crowd behaviour. On Indian imagery, the road layer relies on the classical ridge detector (learned arm misses 3 of 4 held-out tiles), and precision against public references is a lower bound.
+
 `backend/hazards/evac.py`. One pass gives three things: the road graph drawn on the image,
 a route polyline for every building to the nearest way off the scene, and the same again
 with the chosen flood level cutting the roads.
@@ -52,5 +54,9 @@ The graph is drawn on every render for exactly that reason. The mask loses the r
 lane on the left of this scene, so those buildings join the main road by a long access leg;
 at 0.6 m that leg is what fails first.
 
-Next: cost edges by estimated road width (needs the SpaceNet road labels), and a shelter
-the user picks rather than "off the edge of the scene".
+**Closed (per brief Section 2.6 & 4):** cost edges by estimated road width / road-width-to-speed
+conversion. It requires Indian road vectors that do not exist and is abandoned. On flat ground,
+most buildings losing their route around 0.6 m is expected geometric behaviour — show and explain
+it rather than tuning it into looking gradual.
+
+Optional UX enhancement: a shelter point picked by the user rather than "off the edge of the scene".

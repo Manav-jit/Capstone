@@ -1,5 +1,7 @@
 # Phase 2: the scene contract
 
+> **Source of truth:** [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md) Section 2.4. Nothing reaches across the scene contract: hazards may not call models, and models may not know hazards exist.
+
 `backend/scene_contract.py` is the file the model stage writes and every hazard reads.
 Six fields on one grid: height, bare earth, building mask, road mask, fuel class, metres
 per pixel. Saved as `.npz` + `.json` + `.tif`, and loaded by anything that imports the module.
@@ -48,8 +50,9 @@ Looking at the six panels for that tile:
   left. That is exactly the silent route failure the plan warns about: nothing errors, the
   evacuation graph is just missing an edge.
 - **Fuel** comes out 81% "bare" on a woodland tile, because the imagery is winter and a
-  leafless tree is the same colour as dry ground. Colour alone cannot do this; it needs the
-  six-class segmenter (Phase 4).
+  leafless tree is the same colour as dry ground. Colour alone cannot separate fuel load, and
+  per [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md) Section 4 the **six-class segmenter
+  failed its bar (0.452 vs 0.55) and is closed**; fuel classes remain coarse rules permanently.
 - **Bare earth** is honest where ground is visible and wrong under canopy. Measured against
   the GAMUS label on pixels the label calls true ground (below 1 m), the bare-earth surface
   has median error 0.51 m and mean 1.73 m. Under trees and under large roofs the minimum
@@ -59,10 +62,13 @@ Looking at the six panels for that tile:
 The bare-earth method is deliberately labelled v0 in `meta.bare_earth_method`, and the
 `check()` call flags a scene where ground sits above the surface it supports.
 
+*(Contract gap vs brief Section 2.4: `Scene.meta` now includes `bare_earth_interpolated_pct`,
+`unit_status`, `scale_status`, and `schema_version`, but does not yet record which road arm
+contributed or whether the 2–98% segmenter contrast stretch ran; `mpp` also defaults to `1.0`
+instead of an explicit `"unknown"` when missing.)*
+
 ## Next
 
-1. Phase 5: replace the v0 bare earth with a progressive morphological opening that also
-   masks vegetation, and score it against GAMUS ground (label pixels below 1 m).
-2. Phase 6: priority-flood the bare earth at three water levels on top of this file.
-3. Wire the viewer to read `scene` from `/predict` instead of the old grid (Phase 9 work,
-   but the API already returns everything it needs).
+1. *(Done)* Phase 5: datum-first progressive opening + non-road obstruction mask (>3 m above datum), see [PHASE5_6_BARE_EARTH_FLOOD.md](PHASE5_6_BARE_EARTH_FLOOD.md).
+2. *(Done)* Phase 6: edge-connected flood with scene-suggested level (`suggest_levels`).
+3. *(In progress)* Wire the viewer to display every contract label (`unit_status`, `scale_status`, `bare_earth_interpolated_pct`, road arm) without hovering, and keep all hazard computation inside backend pure functions of `Scene`.

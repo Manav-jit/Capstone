@@ -1,5 +1,7 @@
 # Implementation Plan: Fix Elevated Blue Areas & Add Grasspaths
 
+> **Historical completed task log (SIH26 UI experiment).** Main source of truth: [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md). Note that in the current `backend/scene_contract.py`, class `150` is **`CLASS_ROAD`**, not `"grass"`.
+
 ## Overview
 The current 3D city scene renders some ground-level flat areas (like grass/vegetation or pavement) as "elevated blue areas" because they are misclassified as low-height buildings. Additionally, actual vegetation (class 150) is being ignored entirely. This plan aims to re-classify and extract grass paths/vegetation properly as flat surfaces and render them distinctly in the frontend.
 

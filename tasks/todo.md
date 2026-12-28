@@ -1,3 +1,5 @@
+> **Historical completed task log (SIH26 UI experiment).** Main source of truth: [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md). Note that in the current `backend/scene_contract.py`, class `150` is **`CLASS_ROAD`**, not `"grass"`.
+
 ## Task 1: Map and Extract Grass in Backend
 
 **Description:** Update `CLASS_MAP` in `vectorizer.py` to recognize class 150 as `"grass"`. Implement logic to extract grass contours into `raw_objects` with `height = 0.0` so they lay flat like roads.

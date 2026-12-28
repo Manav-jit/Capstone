@@ -1,8 +1,9 @@
 from fastapi import FastAPI, File, UploadFile, Form
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from PIL import Image
 import io
+import json
 import uvicorn
 import base64
 import numpy as np
@@ -12,10 +13,33 @@ import vectorizer
 from vectorizer import extract_features
 import os
 
-from scene_contract import Scene
+from scene_contract import Scene, contrast_stretch_rgb
 
 # Solved once per scene, because it costs a dozen floods and the answer does not change.
 _FLOOD_LEVELS = {}
+
+_SEGMENTER_PREPROCESSING = (
+    "per-image 2-98 percentile contrast stretch per RGB channel (height model unstretched)"
+)
+_ROAD_ARM_ATTRIBUTION = (
+    "combined_mask_unattributed (segmentation_model.py returns union only; "
+    "on Indian imagery the classical ridge arm carries the layer)"
+)
+_UNIT_STATUS_MODEL = "model height units; metres not verified"
+_UNIT_STATUS_REL = "relative depth only: height weights missing, no metres anywhere"
+
+
+def _scene_dir():
+    return os.environ.get("AETHER_SCENE_DIR", os.path.join(os.path.dirname(__file__), "scenes"))
+
+
+def _resolve_scene_path(scene_id: str):
+    if not scene_id or "/" in scene_id or "\\" in scene_id or ".." in scene_id:
+        return None, JSONResponse(status_code=400, content={"error": "valid scene_id is required"})
+    path = os.path.join(_scene_dir(), scene_id + ".npz")
+    if not os.path.exists(path):
+        return None, JSONResponse(status_code=404, content={"error": f"no scene {scene_id}"})
+    return path, None
 
 app = FastAPI(title="AETHER API")
 
@@ -56,7 +80,7 @@ async def predict(
             return JSONResponse(status_code=400, content={"error": "Could not decode the uploaded image. Upload a valid PNG or JPEG."})
         
         orig_w, orig_h = pil_image.size
-        # 1. Get Raw Prediction
+        # 1. Get Raw Prediction (height model MUST receive the unstretched image)
         raw_depth_bytes = estimator.estimate_depth(pil_image)
         raw_b64 = base64.b64encode(raw_depth_bytes).decode('utf-8')
         
@@ -64,22 +88,27 @@ async def predict(
         # the horizontal scale is unknown and no metric slope or eye-height feature may be shown.
         # Pixel sizes: gsd_m is metres per pixel in x; gsd_y_m (GeoTIFF transform) in y, default equal (square pixels).
         # A non-square image is NOT anisotropic pixels: extents are width*px_x and height*px_y independently.
-        scale_known = bool(gsd_m and gsd_m > 0)
+        scale_known = bool(gsd_m and np.isfinite(gsd_m) and gsd_m > 0)
         px_x = float(gsd_m) if scale_known else None
-        px_y = float(gsd_y_m) if (scale_known and gsd_y_m and gsd_y_m > 0) else px_x
+        px_y = float(gsd_y_m) if (scale_known and gsd_y_m and np.isfinite(gsd_y_m) and gsd_y_m > 0) else px_x
+        unit_status = _UNIT_STATUS_MODEL if getattr(estimator, "metric", False) else _UNIT_STATUS_REL
         response_data_scale = {
             "gsd_m": px_x,
             "pixel_size_x_m": px_x, "pixel_size_y_m": px_y,
             "horizontal_scale_known": scale_known,
+            "scale_source": "user_supplied_assumed" if scale_known else "unknown",
+            "mpp_status": "user_supplied_unverified" if scale_known else "unknown",
             "extent_m": float(px_x * orig_w) if scale_known else None,
             "extent_x_m": float(px_x * orig_w) if scale_known else None,
             "extent_y_m": float(px_y * orig_h) if scale_known else None,
             "image_px": [orig_w, orig_h],
             "georeferenced": False,
-            "height_product": "model_above_ground_m" if getattr(estimator, "metric", False) else "relative_only",
-            "note": ("Relative DSM (rDSM): model above-ground height, not absolute elevation. "
-                     + ("Pixel sizes supplied (square pixels assumed unless a transform gave y separately)." if scale_known else
-                        "Horizontal scale unknown: heights are relative, slopes are not metric. Scene is drawn on a unit square for display only.")),
+            "height_product": "model_height_units_unverified" if getattr(estimator, "metric", False) else "relative_only",
+            "unit_status": unit_status,
+            "segmenter_preprocessing": _SEGMENTER_PREPROCESSING,
+            "note": ("Relative DSM (rDSM): model height units, metres not verified, not absolute elevation. "
+                     + ("Pixel size was user-supplied (assumed, unverified; square pixels assumed unless a transform gave y separately)." if scale_known else
+                        "Horizontal scale unknown: no pixel size supplied, heights are relative, slopes are not metric. Scene is drawn on a unit square for display only.")),
         }
         response_data = {
             "scale": response_data_scale,
@@ -115,8 +144,11 @@ async def predict(
             else:
                 class_arr = None
         else:
+            # Segmenter ONLY receives a per-image 2-98 percentile per-channel contrast-stretched copy.
+            # Height model above received the unstretched pil_image.
             seg_estimator = get_seg_estimator()
-            class_arr = seg_estimator.segment_image(pil_image)
+            seg_image = Image.fromarray(contrast_stretch_rgb(np.array(pil_image)))
+            class_arr = seg_estimator.segment_image(seg_image)
             
         # 2b. The scene contract: one saved file every hazard reads.
         # Written here so the app and a hazard script cannot disagree about the grid,
@@ -129,38 +161,56 @@ async def predict(
             # physical extent matches the original image resolution.
             _scene_h, _scene_w = _scene_height.shape[:2]
             _scale_factor = (orig_w / _scene_w) if _scene_w else 1.0
-            _scene_mpp = (px_x * _scale_factor) if scale_known else 1.0
+            _scene_mpp = (px_x * _scale_factor) if scale_known else None
+            _scene_meta = {
+                "source_image": image.filename or "upload",
+                "scale_known": bool(scale_known),
+                "mpp_assumed": not bool(scale_known),
+                "mpp_status": "user_supplied_unverified" if scale_known else "unknown",
+                "scale_status": (
+                    "assumed: pixel size typed in by user (unverified)"
+                    if scale_known else
+                    "unknown: no georeference or pixel size supplied (display/relative only; 1.0 grid placeholder is not metres)"
+                ),
+                "mpp_orig": px_x if scale_known else None,
+                "original_image_px": [orig_w, orig_h],
+                "resize_scale_factor": float(_scale_factor),
+                "segmenter_preprocessing": _SEGMENTER_PREPROCESSING if not class_map else "caller_supplied_class_map",
+                "road_arm_attribution": _ROAD_ARM_ATTRIBUTION if not class_map else "caller_supplied_class_map",
+            }
             _scene = Scene.build(
                 height=_scene_height,
                 class_arr=class_arr if class_arr is not None else np.zeros(_scene_height.shape, np.uint8),
                 rgb=np.array(pil_image),
                 mpp=_scene_mpp,
-                meta={"source_image": image.filename or "upload",
-                      "scale_known": bool(scale_known),
-                      "mpp_assumed": not bool(scale_known),
-                      "mpp_orig": px_x if scale_known else None,
-                      "original_image_px": [orig_w, orig_h],
-                      "resize_scale_factor": float(_scale_factor)},
+                meta=_scene_meta,
                 unit="metres_above_ground" if getattr(estimator, "metric", False) else "relative_model_units",
-                unit_status=("model height units; metres not independently verified"
-                             if getattr(estimator, "metric", False)
-                             else "relative depth only: height weights missing, no metres anywhere"),
+                unit_status=unit_status,
             )
             import time as _time
-            _scene_dir = os.environ.get("AETHER_SCENE_DIR", os.path.join(os.path.dirname(__file__), "scenes"))
-            os.makedirs(_scene_dir, exist_ok=True)
+            _dir = _scene_dir()
+            os.makedirs(_dir, exist_ok=True)
             _scene_id = f"scene_{_time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
-            _paths = _scene.save(os.path.join(_scene_dir, _scene_id), write_geotiff=False)
+            _paths = _scene.save(os.path.join(_dir, _scene_id), write_geotiff=False)
             _summary = _scene.summary()
             response_data["scene"] = {
                 "id": _scene_id,
+                "schema_version": _summary["schema_version"],
                 "paths": _paths,
                 "summary": _summary,
-                # The viewer reads these two; they come from the same object the
-                # hazard scripts load, so the numbers cannot drift apart.
+                # The viewer reads these from the same object the hazard scripts load,
+                # so the numbers cannot drift apart. mpp/extent_m are None when unknown.
                 "mpp": _summary["mpp"],
+                "mpp_status": _summary["mpp_status"],
+                "scale_known": _summary["scale_known"],
+                "mpp_assumed": _summary["mpp_assumed"],
                 "extent_m": _summary["extent_m"],
                 "scale_status": _scene.meta.get("scale_status"),
+                "unit_status": _summary["unit_status"],
+                "interpolated_fraction": _summary["interpolated_fraction"],
+                "bare_earth_interpolated_pct": _summary["bare_earth_interpolated_pct"],
+                "road_arm_attribution": _summary["road_arm_attribution"],
+                "segmenter_preprocessing": _scene.meta.get("segmenter_preprocessing"),
             }
         except Exception as _exc:  # never break /predict because the scene write failed
             response_data["scene"] = {"error": str(_exc)}
@@ -182,10 +232,14 @@ async def predict(
             
             depth_arr = np.array(depth_img)
             
-            # Metric height model and GT height maps are already above ground in metres.
+            # Metric height model and GT height maps are already above ground (model units; metres not verified).
             vectorizer.HEIGHTS_ARE_AGL = bool(getattr(estimator, 'metric', False)) or bool(ground_truth and gt_contents)
             lod1_objects = extract_features(class_arr, depth_arr)
             response_data["lod1_objects"] = lod1_objects
+            if isinstance(response_data.get("scene"), dict) and "error" not in response_data["scene"]:
+                response_data["scene"]["low_height_buildings"] = sum(
+                    1 for o in lod1_objects if o.get("type") == "building" and o.get("low_height")
+                )
             
         return JSONResponse(content=response_data)
     except Exception as e:
@@ -215,15 +269,11 @@ async def hazards(payload: dict):
     try:
         from hazards.flood import flood_depth, report as flood_report, suggest_levels as flood_suggest
         from hazards import evac as evac_mod
-        from scipy import ndimage
 
         scene_id = payload.get("scene_id", "")
-        if not scene_id or "/" in scene_id or ".." in scene_id:
-            return JSONResponse(status_code=400, content={"error": "scene_id is required"})
-        scene_dir = os.environ.get("AETHER_SCENE_DIR", os.path.join(os.path.dirname(__file__), "scenes"))
-        path = os.path.join(scene_dir, scene_id + ".npz")
-        if not os.path.exists(path):
-            return JSONResponse(status_code=404, content={"error": f"no scene {scene_id}"})
+        path, err = _resolve_scene_path(scene_id)
+        if err is not None:
+            return err
         scene = Scene.load(path)
 
         # The default level comes from the scene itself: a fixed 0.6 m drowns some tiles and
@@ -234,7 +284,9 @@ async def hazards(payload: dict):
             if len(_FLOOD_LEVELS) > 32:
                 _FLOOD_LEVELS.clear()
             _FLOOD_LEVELS[scene_id] = suggested
-        level = float(payload["level"]) if payload.get("level") is not None else suggested["default_m"]
+        user_level = payload.get("level") is not None
+        level = float(payload["level"]) if user_level else suggested["default_m"]
+        scenario_label = "user_supplied_scenario" if user_level else "scenario_chosen_from_scene"
 
         depth, _ = flood_depth(scene, level)
         h, w = depth.shape
@@ -242,7 +294,14 @@ async def hazards(payload: dict):
         dh, dw = h // step, w // step
         depth_small = depth[:dh * step, :dw * step].reshape(dh, step, dw, step).max(axis=(1, 3))
 
-        stats, routes = evac_mod.routes(scene, level)
+        stats, routes = evac_mod.routes(scene, level, depth=depth)
+        routing_note = (
+            "geometric road-mask routing with assumed walking speeds; "
+            "no vehicle model, road width-to-speed conversion, capacity, or crowd behaviour"
+        )
+        if isinstance(stats, dict):
+            stats = dict(stats)
+            stats.setdefault("routing_note", routing_note)
         polylines = []
         for r in routes:
             p = r.get("path") or []
@@ -253,33 +312,213 @@ async def hazards(payload: dict):
         # What these numbers are, in the payload itself, so a consumer cannot present a
         # scenario as a measurement by accident.
         assumed_scale = bool(scene.meta.get("mpp_assumed", False))
+        scale_known = bool(scene.meta.get("scale_known", not assumed_scale))
+        mpp_status = scene.meta.get("mpp_status", "unknown" if assumed_scale else "declared_unverified")
+        interp_frac = scene.meta.get("interpolated_fraction")
+        if interp_frac is None and scene.meta.get("bare_earth_interpolated_pct") is not None:
+            interp_frac = float(scene.meta["bare_earth_interpolated_pct"]) / 100.0
         metric_status = {
-            "vertical": ("estimated above-ground height in model units; measured at 7.87 m RMSE "
-                         "over 99 held-out GAMUS tiles, so a 0.6 m level is far inside that error"),
-            "horizontal": ("assumed 1.0 m/px: no metres per pixel was supplied"
-                           if assumed_scale else "metres per pixel supplied by the user, unverified"),
-            "level_is": "a scenario applied to estimated heights, not a measured water level",
+            "vertical": (f"estimated above-ground height in model units (metres NOT verified); measured at "
+                         f"7.87 m RMSE over 99 held-out GAMUS tiles, so a {level:.2f} m level is far inside that error"),
+            "horizontal": ("unknown (1.0 placeholder used for grid math; no metres per pixel supplied)"
+                           if assumed_scale else f"{mpp_status}: pixel size not independently verified"),
+            "unit_status": scene.meta.get("unit_status", _UNIT_STATUS_MODEL),
+            "mpp_status": mpp_status,
+            "scale_known": scale_known,
+            "mpp_assumed": assumed_scale,
+            "level_is": f"{scenario_label}: applied to estimated heights, not a measured water level or forecast",
+            "scenario_label": scenario_label,
             "areas_and_times_meaningful": not assumed_scale,
-            "caveat": ("Scenario only. The water level is applied to estimated heights whose error is "
-                       "metres, and " + ("the pixel size was assumed, so areas, distances and travel "
-                       "times in this response mean nothing." if assumed_scale else
-                       "the pixel size is user-supplied and unverified.")),
+            "interpolated_fraction": interp_frac,
+            "bare_earth_interpolated_pct": scene.meta.get("bare_earth_interpolated_pct"),
+            "road_arm_attribution": scene.meta.get("road_arm_attribution", _ROAD_ARM_ATTRIBUTION),
+            "routing_note": routing_note,
+            "caveat": ("Scenario only (what-if on estimated ground, not a prediction). "
+                       f"Water level {level:.2f} m ({scenario_label}) is applied to estimated heights whose error is "
+                       "metres, and " + ("no pixel size was supplied (assumed 1.0 placeholder), so areas, distances and travel "
+                       "times in this response are not real metres." if assumed_scale else
+                       "the pixel size is declared/unverified.")),
         }
         return JSONResponse(content={
             "scene_id": scene_id,
             "level_m": level,
+            "scenario_label": scenario_label,
             "flood_levels": suggested,
             "metric_status": metric_status,
             "grid": {"width": int(dw), "height": int(dh), "values": np.round(depth_small, 2).tolist()},
             "flood": flood_report(scene, depth, level),
             "routes": polylines,
             "route_stats": stats,
-            "note": "edge-connected fill of the estimated ground; a what-if, not a forecast",
+            "labels": {
+                "unit_status": metric_status["unit_status"],
+                "scenario_label": scenario_label,
+                "mpp_status": mpp_status,
+                "interpolated_fraction": interp_frac,
+                "bare_earth_interpolated_pct": scene.meta.get("bare_earth_interpolated_pct"),
+                "road_arm_attribution": metric_status["road_arm_attribution"],
+                "routing_note": routing_note,
+            },
+            "note": "edge-connected fill of the estimated ground; a what-if scenario, not a forecast",
         })
     except Exception as e:
         import traceback
         traceback.print_exc()
         return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.post("/hazards/fire")
+async def hazards_fire(payload: dict):
+    """Cellular-automaton fire simulation over the saved scene's coarse rules-based fuel map."""
+    try:
+        from hazards.fire import simulate as fire_simulate, MOISTURE
+
+        scene_id = payload.get("scene_id", "")
+        path, err = _resolve_scene_path(scene_id)
+        if err is not None:
+            return err
+        scene = Scene.load(path)
+
+        steps = int(payload.get("steps", 180))
+        step_seconds = int(payload.get("step_seconds", 10))
+        moisture = str(payload.get("moisture", "normal"))
+        if moisture not in MOISTURE:
+            return JSONResponse(status_code=400, content={"error": f"moisture must be one of {sorted(MOISTURE)}"})
+        wind_speed = float(payload.get("wind_speed", 5.0))
+        wind_dir = float(payload.get("wind_dir", 225.0))
+        seed = int(payload.get("seed", 0))
+        ignitions = payload.get("ignitions")
+        if ignitions is not None:
+            ignitions = [(int(pt[0]), int(pt[1])) for pt in ignitions]
+
+        stats, burned, burn_time = fire_simulate(
+            scene,
+            steps=steps,
+            step_seconds=step_seconds,
+            moisture=moisture,
+            wind_speed=wind_speed,
+            wind_dir=wind_dir,
+            ignitions=ignitions,
+            seed=seed,
+            return_burn_time=True,
+        )
+        if burned is None:
+            return JSONResponse(status_code=400, content={"error": stats.get("error", "no fuel to burn"), "simulation": True, "stats": stats})
+
+        h, w = burned.shape
+        step = max(1, h // 128, w // 128)
+        bh, bw = h // step, w // step
+        burned_small = burned[:bh * step, :bw * step].reshape(bh, step, bw, step).max(axis=(1, 3)).astype(int)
+        bt_block = burn_time[:bh * step, :bw * step].reshape(bh, step, bw, step)
+        with np.errstate(all="ignore"):
+            bt_small = np.nanmin(bt_block, axis=(1, 3))
+        bt_list = [[None if not np.isfinite(x) else round(float(x), 2) for x in row] for row in bt_small]
+        assumed_scale = bool(scene.meta.get("mpp_assumed", False))
+        return JSONResponse(content={
+            "scene_id": scene_id,
+            "simulation": True,
+            "simulation_label": stats.get(
+                "simulation_label",
+                "SIMULATION: cellular automaton over coarse rules-based fuel and estimated surface (not fire physics, not a forecast)",
+            ),
+            "unit_status": scene.meta.get("unit_status", _UNIT_STATUS_MODEL),
+            "mpp_status": scene.meta.get("mpp_status", "unknown" if assumed_scale else "declared_unverified"),
+            "areas_and_times_meaningful": not assumed_scale,
+            "fuel_basis": "coarse rules-based fuel classes (permanent; 6-class model closed at 0.452 vs 0.55)",
+            "stats": stats,
+            "grid": {"width": int(bw), "height": int(bh), "values": burned_small.tolist()},
+            "burn_time_grid": {"width": int(bw), "height": int(bh), "unit": "simulated_minutes", "values": bt_list},
+            "note": "simulation only: fuel load and moisture are invisible in a single optical image",
+        })
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.post("/hazards/wind")
+async def hazards_wind(payload: dict):
+    """Simulated gust field and relative building exposure ranking from the saved scene."""
+    try:
+        from hazards.wind import gust_field, report as wind_report
+
+        scene_id = payload.get("scene_id", "")
+        path, err = _resolve_scene_path(scene_id)
+        if err is not None:
+            return err
+        scene = Scene.load(path)
+
+        speed = float(payload.get("speed", 45.0))
+        direction_deg = float(payload.get("direction_deg", 225.0))
+        vortex_strength = float(payload.get("vortex_strength", 0.35))
+
+        gust = gust_field(scene, speed, direction_deg, vortex_strength)
+        rows, counts, wstats = wind_report(scene, gust, speed=speed,
+                                           direction_deg=direction_deg,
+                                           vortex_strength=vortex_strength)
+        h, w = gust.shape
+        step = max(1, h // 128, w // 128)
+        gh, gw = h // step, w // step
+        gust_small = gust[:gh * step, :gw * step].reshape(gh, step, gw, step).max(axis=(1, 3))
+        norm_rows = []
+        for r in rows:
+            rec = dict(r)
+            rec["x_norm"] = round(float(r["cx"]) / w, 4)
+            rec["y_norm"] = round(float(r["cy"]) / h, 4)
+            norm_rows.append(rec)
+        assumed_scale = bool(scene.meta.get("mpp_assumed", False))
+        return JSONResponse(content={
+            "scene_id": scene_id,
+            "simulation": True,
+            "result_kind": wstats.get("result_kind", "relative_exposure_ranking"),
+            "simulation_label": "SIMULATION: relative exposure ranking from estimated heights and roof areas (NOT physical wind pressure, NOT a forecast)",
+            "pressure_disclaimer": wstats.get("pressure_disclaimer", "NOT physical wind pressure or structural damage prediction"),
+            "unit_status": scene.meta.get("unit_status", _UNIT_STATUS_MODEL),
+            "mpp_status": scene.meta.get("mpp_status", "unknown" if assumed_scale else "declared_unverified"),
+            "areas_meaningful": not assumed_scale,
+            "base_speed_ms": speed,
+            "direction_from_deg": direction_deg,
+            "vortex_strength": vortex_strength,
+            "max_gust_ms": round(float(gust.max()), 1),
+            "buildings": norm_rows,
+            "damage_counts": counts,
+            "stats": wstats,
+            "grid": {"width": int(gw), "height": int(gh), "values": np.round(gust_small, 1).tolist()},
+            "note": wstats.get("note", "ranking of relative exposure only, based on estimated model heights; not a wind pressure or damage probability"),
+        })
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"error": str(e)})
+
+
+@app.get("/scenes/{scene_id}/geotiff")
+async def export_scene_geotiff(scene_id: str):
+    """Export a saved scene as a self-describing 5-band GeoTIFF with unit/status tags."""
+    import tempfile
+    path, err = _resolve_scene_path(scene_id)
+    if err is not None:
+        return err
+    tmp_path = None
+    try:
+        scene = Scene.load(path)
+        with tempfile.NamedTemporaryFile(suffix=".tif", delete=False) as tf:
+            tmp_path = tf.name
+        scene.to_geotiff(tmp_path)
+        with open(tmp_path, "rb") as f:
+            tif_bytes = f.read()
+        return Response(
+            content=tif_bytes,
+            media_type="image/tiff",
+            headers={"Content-Disposition": f'attachment; filename="{scene_id}.tif"'},
+        )
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except Exception:
+                pass
 
 
 @app.post("/validate")
@@ -336,6 +575,7 @@ async def validate(image: UploadFile = File(None), reference: UploadFile = File(
             return JSONResponse(status_code=400, content={"error": "Too few valid reference pixels after masking (need at least 100)."})
         o = np.clip(agl, 0, None); r = ref; e = o - r
         mae = float(np.abs(e[ok]).mean()); rmse = float(np.sqrt((e[ok] ** 2).mean()))
+        bias = float(e[ok].mean())
         med = float(np.median(r[ok])); base = float(np.abs(r[ok] - med).mean())
         pear = None
         if o[ok].std() > 0 and r[ok].std() > 0:
@@ -369,14 +609,16 @@ async def validate(image: UploadFile = File(None), reference: UploadFile = File(
             "error_map_note": (f"Signed error, model minus reference, clipped at +/-{error_clip} m as read from the reference; blue = model lower, red = model higher, grey = no valid reference. Model units unverified." if error_map_png else None),
             "pixels": int(ok.sum()),
             "mae": round(mae, 3), "rmse": round(rmse, 3),
+            "bias": round(bias, 3),
             "pearson": (round(pear, 3) if pear is not None else None),
             "baseline_mae": round(base, 3),
             "tall_over_60m_pixels": int(tall.sum()),
             "tall_over_60m_mae": (round(tall_mae, 3) if tall_mae is not None else None),
             "sample": (sample or None), "sample_note": sample_note,
-            "model_unit_status": "model height units; metres not verified",
+            "model_unit_status": _UNIT_STATUS_MODEL,
             "reference_assumption": "reference read as metres above ground level; resampled to the model grid if sizes differed; isolated spikes and values above 250 m excluded",
-            "honesty_note": "Agreement between the model surface and this reference on this one scene, not an accuracy certification. The same metrics across many scenes and landscape types are documented in VALIDATION.md."
+            "surface_vs_bare_earth_caveat": "The reference may be a surface model (buildings/canopy included) rather than bare earth, so part of the disagreement may be a definition difference rather than model error.",
+            "honesty_note": "Agreement between the model surface and this reference on this one scene, not an accuracy certification. The reference may be a surface rather than bare earth, so part of the disagreement is a definition difference. The same metrics across many scenes and landscape types are documented in VALIDATION.md."
         })
     except Exception as e:
         import traceback; traceback.print_exc()
@@ -388,12 +630,25 @@ async def validate(image: UploadFile = File(None), reference: UploadFile = File(
 
 @app.post("/predict_geotiff")
 async def predict_geotiff(geotiff: UploadFile = File(...), use_srtm: bool = Form(False), gcps: str = Form(""), gcp_screen: bool = Form(False)):
-    """EXPERIMENTAL. Georeferenced GeoTIFF -> same rDSM pipeline with GSD taken from the file, plus an
-    optional SRTM-anchored absolute DSM block. The absolute block is NOT validated against real
-    reference data and SRTM is a coarse surface model (not bare earth); treat as a diagnostic."""
-    import tempfile, os, calibration
+    """Georeferenced GeoTIFF -> same rDSM pipeline with GSD taken from the file.
+
+    Single-image runtime constraint (AETHER_PROJECT_BRIEF.md Section 1): external DEM downloads
+    (use_srtm=true) are disabled at runtime. Exports carry self-describing unit/status band tags.
+    """
+    import tempfile, calibration
     import rasterio
-    from rasterio.warp import transform_bounds
+    from rasterio.transform import from_origin
+    if use_srtm:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": (
+                    "External DEM download at runtime (use_srtm=true) is disabled by Aether's "
+                    "single-image runtime constraint (AETHER_PROJECT_BRIEF.md Section 1). "
+                    "Re-upload with use_srtm=false to get the single-image scene and GeoTIFF export."
+                )
+            },
+        )
     try:
         with tempfile.NamedTemporaryFile(suffix=".tif", delete=False) as f:
             f.write(await geotiff.read()); path = f.name
@@ -441,24 +696,74 @@ async def predict_geotiff(geotiff: UploadFile = File(...), use_srtm: bool = Form
         buf = io.BytesIO(); Image.fromarray(rgb).save(buf, format="PNG")
         up = UploadFile(file=io.BytesIO(buf.getvalue()), filename="geotiff.png")
         resp = await predict(image=up, class_map=None, ground_truth=None, gsd_m=gsd, gsd_y_m=gsd_y)
-        data = __import__("json").loads(resp.body)
+        data = json.loads(resp.body)
         if resp.status_code != 200:
             return resp
         data["preview_png"] = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
         data["scale"]["nodata_fraction"] = nodata_frac
         data["scale"]["effective_model_resolution_note"] = ("Outputs are on the input pixel grid, but the height model sees about 504 px input and was trained at about 0.33 m/px; effective resolution is coarser than the output grid and is not full-resolution recovered detail.")
         data["scale"]["georeferenced"] = True
+        data["scale"]["scale_source"] = "georeferenced_from_file"
+        data["scale"]["mpp_status"] = "georeferenced_from_file"
         data["scale"]["crs"] = str(crs)
         data["scale"]["gsd_m_from_file"] = gsd
         data["scale"]["band_note"] = band_note
         if scale_note:
             data["scale"]["pixel_size_note"] = scale_note
+        # Update saved scene metadata sidecar to reflect georeferenced scale source.
+        _sc_info = data.get("scene")
+        _sc_json = (_sc_info or {}).get("paths", {}).get("json") if isinstance(_sc_info, dict) else None
+        if _sc_json and os.path.exists(_sc_json):
+            try:
+                with open(_sc_json) as _f:
+                    _sm = json.load(_f)
+                _sm["georeferenced"] = True
+                _sm["crs"] = str(crs)
+                _sm["mpp_status"] = "georeferenced_from_file"
+                _sm["scale_status"] = f"georeferenced: pixel size read from GeoTIFF CRS {crs}"
+                with open(_sc_json, "w") as _f:
+                    json.dump(_sm, _f, indent=1)
+                _sc_info["mpp_status"] = "georeferenced_from_file"
+                _sc_info["scale_status"] = _sm["scale_status"]
+            except Exception:
+                pass
+        # Always produce a georeferenced 5-band scene GeoTIFF export with self-describing band units.
+        _sc_npz = (_sc_info or {}).get("paths", {}).get("npz") if isinstance(_sc_info, dict) else None
+        if _sc_npz and os.path.exists(_sc_npz):
+            try:
+                _sc = Scene.load(_sc_npz)
+                _sh, _sw = _sc.height.shape
+                _sx = abs(tr.a) * (w / _sw) if _sw else abs(tr.a)
+                _sy = abs(tr.e) * (h / _sh) if _sh else abs(tr.e)
+                _sc_tr = from_origin(bounds.left, bounds.top, _sx, _sy)
+                from scene_contract import BAND_DESCRIPTIONS as _BD
+                with rasterio.MemoryFile() as mf:
+                    with mf.open(driver="GTiff", height=_sh, width=_sw, count=5, dtype="float32", crs=crs, transform=_sc_tr, compress="deflate") as dst:
+                        for _i, (_name, _arr) in enumerate([
+                            ("height", _sc.height.astype(np.float32)),
+                            ("bare_earth", _sc.bare_earth.astype(np.float32)),
+                            ("building", _sc.building.astype(np.float32)),
+                            ("road", _sc.road.astype(np.float32)),
+                            ("fuel", _sc.fuel.astype(np.float32)),
+                        ], start=1):
+                            dst.write(_arr, _i)
+                            dst.set_band_description(_i, _BD[_name])
+                        dst.update_tags(
+                            schema="aether.scene",
+                            schema_version=str(_sc.meta.get("schema_version", 1)),
+                            mpp=str(_sc.mpp),
+                            mpp_status="georeferenced_from_file",
+                            unit_status=str(_sc.meta.get("unit_status", _UNIT_STATUS_MODEL)),
+                            interpolated_fraction=str(_sc.meta.get("interpolated_fraction", "")),
+                            road_arm_attribution=str(_sc.meta.get("road_arm_attribution", _ROAD_ARM_ATTRIBUTION)),
+                        )
+                    data["export_geotiff_b64"] = base64.b64encode(mf.read()).decode()
+            except Exception as ex:
+                data["export_geotiff_error"] = str(ex)
         gcp_px = None
         if gcps.strip():
-            if use_srtm:
-                return JSONResponse(status_code=400, content={"error": "Choose either the DEM option or GCPs, not both"})
             try:
-                raw = __import__("json").loads(gcps)
+                raw = json.loads(gcps)
                 gcp_px = []
                 for gx, gy, gz in raw:
                     col, row = ~tr * (float(gx), float(gy))
@@ -471,66 +776,71 @@ async def predict_geotiff(geotiff: UploadFile = File(...), use_srtm: bool = Form
                     raise ValueError("empty")
             except Exception:
                 return JSONResponse(status_code=400, content={"error": "gcps must be a JSON list of [x, y, elevation_m] in the file CRS (ground points, not roofs or canopy)"})
-        if (use_srtm or gcp_px) and not data.get("agl_float"):
-            # Without the aerial height weights the model output is a 0-255 relative gray level, not metres. Anchoring it to a DEM or ground points
-            # would add gray levels as metres, so no ground-anchor export is produced.
-            data["absolute_dsm"] = {"experimental": True, "error": "ground anchor not produced: the aerial height model weights (backend/aether_height_dav2s.pt) were not found, so the output is a relative depth, not above-ground metres"}
+        if gcp_px and not data.get("agl_float"):
+            # Without the aerial height weights the model output is a 0-255 relative gray level, not metres.
+            data["absolute_dsm"] = {"produced": False, "experimental": True, "error": "ground anchor not produced: the aerial height model weights (backend/aether_height_dav2s.pt) were not found, so the output is a relative depth"}
             data["ground_anchor"] = {"experimental": True, "error": data["absolute_dsm"]["error"]}
-        elif use_srtm or gcp_px:
-            # SCHEMA v2 (breaking vs gen18 and earlier): no metric absolute DSM is produced. The model height is in unverified model units,
-            # so ground (metres, from GCPs or a DEM) + model height is arithmetically invalid. Ground anchor and model height are exported separately.
+        elif gcp_px:
+            # Ground-anchor-only export (3 bands): model height units and GCP ground metres are kept
+            # separate; mixed-unit arithmetic (ground + model height) is NOT performed.
             try:
-                if gcp_px is None:
-                    west, south, east, north = transform_bounds(crs, "EPSG:4326", *bounds)
-                    dem, dtr = calibration.fetch_srtm_tile((south + north) / 2, (west + east) / 2)
-                    dem_img = calibration.resample_dem_to_image(dem, dtr, "EPSG:4326", (h, w), tr, crs)
                 import zlib
                 af = data["agl_float"]
                 g = np.frombuffer(zlib.decompress(base64.b64decode(af["data"])), dtype=np.float32).reshape(af["shape"]).copy()
                 g = np.array(Image.fromarray(g.astype(np.float32), mode="F").resize((w, h), Image.Resampling.BILINEAR))
-                if gcp_px is not None:
-                    ground, info = calibration.ground_from_gcps(g.shape, gcp_px, reject_outliers=gcp_screen)
-                    info["datum"] = "as supplied with the GCPs (not verified here)"
-                    dem_ok = np.ones(g.shape, bool)
-                else:
-                    try:
-                        ground, info = calibration.ground_from_dem(dem_img, gsd)
-                    except calibration.DemVoidError as ex:
-                        ground = np.full_like(g, np.nan)
-                        info = {"dem_void_fraction": ex.void_fraction, "dem_masked_fraction": 1.0, "dem_void_policy": "voids masked, never filled",
-                                "datum": "n/a", "ground_refused": str(ex)}
-                    dem_ok = info.pop("dem_valid_mask", np.zeros(g.shape, bool))
+                ground, info = calibration.ground_from_gcps(g.shape, gcp_px, reject_outliers=gcp_screen)
+                info["datum"] = "as supplied with the GCPs (not verified here)"
+                dem_ok = np.ones(g.shape, bool)
                 try:
-                    import rasterio, base64 as _b64
                     with rasterio.MemoryFile() as mf:
-                        with mf.open(driver="GTiff", height=h, width=w, count=4, dtype="float32", crs=crs, transform=tr, nodata=-9999.0, compress="deflate") as dst:
+                        with mf.open(driver="GTiff", height=h, width=w, count=3, dtype="float32", crs=crs, transform=tr, nodata=-9999.0, compress="deflate") as dst:
                             dst.write(np.where(np.isfinite(g) & valid_mask, g, -9999.0).astype("float32"), 1)
                             dst.write(np.where(np.isfinite(ground) & valid_mask, ground, -9999.0).astype("float32"), 2)
                             dst.write((dem_ok & valid_mask).astype("float32"), 3)
-                            abs_surf = np.where(np.isfinite(g) & np.isfinite(ground) & dem_ok & valid_mask, ground + g, -9999.0)
-                            dst.write(abs_surf.astype("float32"), 4)
                             dst.set_band_description(1, "model_height_units (model above-ground height estimate in MODEL UNITS; metres NOT verified; never add to band 2)")
-                            dst.set_band_description(2, ("ground_elevation_m (metres, ground anchor only: your GCPs as supplied, interpolated; vertical datum and whether the points are bare ground are not verified here; no model height included)" if gcp_px is not None else "ground_elevation_m (metres, ground anchor only: Terrain Tiles skadi ~30 m DEM low-passed, original-SRTM identity unverified; vertical datum unverified; bare earth vs surface incl. buildings/trees NOT verified; no model height included)"))
-                            dst.set_band_description(3, "ground_support_mask (1 = band 2 valid; 0 = DEM void or unsupported, masked, not filled)")
-                            dst.set_band_description(4, "absolute_surface_EXPERIMENTAL (band 2 ground metres + band 1 MODEL UNITS added together; MIXED-UNIT arithmetic, NOT a verified measurement; included only so there is an absolute surface to score where an evaluation compares against coarse DEMs such as SRTM/Copernicus; -9999 where the ground anchor is invalid)")
-                            dst.update_tags(schema_version="2.1", changes_from_v1="v1 band 1 was named model_agl_m and band 2 absolute_dsm_m (ground + model height); v2 emits no absolute DSM; v2.1 adds band 4 absolute_surface_EXPERIMENTAL (ground metres + model units, mixed-unit, unverified)",
-                                            vertical_reference=("as supplied with the GCPs (not verified)" if gcp_px is not None else "UNVERIFIED (DEM tile datum; no transform applied)"),
-                                            ground_source=("user-supplied GCPs (ground points)" if gcp_px is not None else "Terrain Tiles skadi composite, original-SRTM identity unverified; surface vs bare earth not verified"),
-                                            band1_units="model units (metres not verified)", band2_units="metres", nodata_value="-9999")
-                        data["export_geotiff_b64"] = _b64.b64encode(mf.read()).decode()
+                            dst.set_band_description(2, "ground_elevation_m (metres, ground anchor only: your GCPs as supplied, interpolated; vertical datum and whether the points are bare ground are not verified here; no model height included)")
+                            dst.set_band_description(3, "ground_support_mask (1 = band 2 valid; 0 = unsupported or nodata)")
+                            dst.update_tags(
+                                schema_version="2.2",
+                                changes_from_v2_1="removed mixed-unit band 4 (ground metres + unverified model units); bands 1 and 2 are kept strictly separate",
+                                vertical_reference="as supplied with the GCPs (not verified)",
+                                ground_source="user-supplied GCPs (ground points)",
+                                band1_units="model units (metres not verified)",
+                                band2_units="metres",
+                                nodata_value="-9999",
+                            )
+                        data["export_geotiff_b64"] = base64.b64encode(mf.read()).decode()
                 except Exception as ex:
                     data["export_geotiff_error"] = str(ex)
                 small = np.round(np.array(Image.fromarray(ground.astype(np.float32)).resize((128, 128), Image.Resampling.NEAREST)), 1)
-                data["ground_anchor"] = {"experimental": True, "units": "metres", "source_kind": ("gcp" if gcp_px is not None else "dem"), "datum": info["datum"], "info": info, "error": info.get("ground_refused"),
+                data["ground_anchor"] = {
+                    "experimental": True,
+                    "units": "metres",
+                    "source_kind": "gcp",
+                    "datum": info["datum"],
+                    "info": info,
                     "values": [[None if not np.isfinite(x) else float(x) for x in row] for row in small],
-                    "source": ("user-supplied GCPs (%d, ground points)" % len(gcp_px)) if gcp_px is not None else "Terrain Tiles skadi DEM (elevation-tiles-prod), composite; ~30 m cells; surface vs bare earth not verified",
-                    "export_meta": {"crs": str(crs), "transform": list(tr)[:6], "nodata": -9999.0, "schema_version": 2.1, "values_grid": "128x128 nearest-resampled over the full image",
-                        "bands": ["model_height_units (model units, not verified metres)", "ground_elevation_m (ground anchor, metres)", "ground_support_mask", "absolute_surface_EXPERIMENTAL (ground metres + model units, mixed-unit, NOT verified)"]},
-                    "note": "Ground anchor (band 2) is the only externally anchored quantity. Export band 4 adds band 1 (model units) to it as an experimental absolute surface so there is something to score where an evaluation compares against coarse DEMs; it is mixed-unit arithmetic, not a measurement. Neither this anchor nor any check here verifies model height."}
-                data["absolute_dsm"] = {"produced": True, "experimental": True, "verified": False,
-                    "units": "mixed: ground metres + unverified model height units",
-                    "export_band": 4,
-                    "note": "Experimental absolute surface, export band 4: ground anchor (metres) plus model height (model units, metres not verified). This arithmetic mixes unverified units; it is NOT a validated absolute DSM. It exists so a workflow that compares against coarse DEM surfaces (for example SRTM or Copernicus) has a surface to compare; band descriptions and tags carry this label."}
+                    "source": "user-supplied GCPs (%d, ground points)" % len(gcp_px),
+                    "export_meta": {
+                        "crs": str(crs),
+                        "transform": list(tr)[:6],
+                        "nodata": -9999.0,
+                        "schema_version": 2.2,
+                        "values_grid": "128x128 nearest-resampled over the full image",
+                        "bands": [
+                            "model_height_units (model units, not verified metres)",
+                            "ground_elevation_m (ground anchor, metres)",
+                            "ground_support_mask",
+                        ],
+                    },
+                    "note": "Ground anchor (band 2) is kept separate from model height (band 1). Mixed-unit addition (ground metres + unverified model units) is not performed.",
+                }
+                data["absolute_dsm"] = {
+                    "produced": False,
+                    "experimental": False,
+                    "verified": False,
+                    "note": "No absolute DSM is produced: model height is in unverified model units and cannot be validly added to ground metres.",
+                }
             except Exception as e:
                 data["ground_anchor"] = {"experimental": True, "error": str(e)}
                 data["absolute_dsm"] = {"produced": False, "error": str(e)}

@@ -116,7 +116,7 @@ export default function UploadZone({ label, description, required, onFileSelect,
                         }}
                     />
                     <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '2px' }}>
-                        {label} {required && <span style={{ color: 'var(--error)', fontWeight: 400 }}>*</span>}
+                        {label} {required && <span style={{ color: 'var(--danger)', fontWeight: 400 }}>*</span>}
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--text-tertiary)' }}>
                         {description || 'Drag & drop or click to browse'}

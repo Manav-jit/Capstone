@@ -15,8 +15,9 @@ CLASS_MAP = {
     180: "tree",         # GAMUS id 6
 }
 
-# True when the height map is already above-ground metres (1 gray = 1 m, e.g. the aerial
-# height model or GAMUS AGL). Then no local-ground subtraction is applied.
+# True when the height map is already above-ground model height units (1 gray = 1 unit,
+# e.g. the aerial height model or GAMUS AGL; metres not verified). Then no local-ground
+# subtraction is applied.
 HEIGHTS_ARE_AGL = False
 
 HEIGHT_BIN_SIZE = 15  # Quantize 0-255 heights into bins of this size

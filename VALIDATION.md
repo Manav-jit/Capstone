@@ -1,5 +1,7 @@
 # Validation summary (SIH26 AETHER)
 
+> **Historical SIH26 document.** The capstone's main source of truth is [AETHER_PROJECT_BRIEF.md](AETHER_PROJECT_BRIEF.md) (and [README.md](README.md)). All measurements below are preserved verbatim as **SIH26 development evidence**. For capstone status, closed experiments (6-class segmenter, road width-to-speed, verified metres, commercial imagery exclusion, second demo city), and the 8 always-visible limits, read `AETHER_PROJECT_BRIEF.md` first.
+
 Status of every number below: **development evidence**, measured on development scenes with the
 deployed models. Nothing here is a pristine held-out result. Reserved sets (Houston TMC scenes,
 Queen Anne's County, the spent GAMUS official-test reserve) were not read for any new claim; the

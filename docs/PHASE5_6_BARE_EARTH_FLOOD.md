@@ -1,5 +1,7 @@
 # Phases 5 and 6: bare earth, then flood
 
+> **Source of truth:** [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md) Sections 2.2, 2.5, and 7. Flood extent is a **chosen what-if scenario on estimated ground — never a prediction or forecast**. On flat terrain, wet extent can jump from nothing to most of the tile between 5 and 10 cm.
+
 ## Bare earth, scored
 
 Three ground surfaces, scored only where the GAMUS label knows the truth: pixels the
@@ -18,7 +20,9 @@ identifies as anything standing more than 3 m above ground that is not a buildin
 mean error from 2.67 m to 0.62 m and removed every open-ground pixel that was more than
 3 m wrong. One NYC tile went from 6.86 m median error to 0.19 m on that change alone.
 
-v1d is what `scene_contract.estimate_bare_earth` now does. Two things to read off it:
+v2 was the intermediate step before the 28 Dec 2026 datum-first update documented at the bottom
+of this file (which is what `scene_contract.estimate_bare_earth` ships now). Two things to read
+off v1d/v2:
 
 - Where ground is visible, the surface is good: half the open-ground pixels are within
   0.44 m of truth, which is inside the height model's own noise.
@@ -57,13 +61,19 @@ routes go first.
 ## What is still wrong, and where it is fixed
 
 - **Canopy as ground.** The flood will put water on tree-covered ground that is really
-  higher. Fix: a real vegetation mask (Phase 4's six-class segmenter), then exclude canopy
-  from the opening.
-- **Flat-ground sensitivity.** 20 cm moves the water's edge a long way. Three levels is
-  the honest presentation and the demo should animate them rather than quote one number.
+  higher. The **six-class segmenter is closed** (failed at 0.452 vs 0.55 per brief); height-based
+  non-road obstruction masking (28 Dec update below) is what ships instead, with interpolated
+  coverage reported in `bare_earth_interpolated_pct`.
+- **Flat-ground sensitivity.** 5–20 cm moves the water's edge a long way. Per brief Section 2.5,
+  the default level must come from the **scene's own height distribution** (`suggest_levels` in
+  `backend/hazards/flood.py`), not a fixed constant: across 6 GAMUS tiles
+  ([evaluation/flood_level_default.json](../evaluation/flood_level_default.json)), a fixed 0.6 m
+  default wet a median of **40%** (range 10.4–85.0%), whereas the scene-suggested level brought
+  that to a median of **15%** (range 14–16%). Always label the level as a scenario.
 - **Edge assumption.** A closed basin with no path to the tile edge stays dry. Right for a
   river from outside, wrong for ponding. Note it in the report.
-- **Not validated against a real flood.** JRC's depth layers are the intended sanity check.
+- **Not validated against a real flood.** There is no flood ground truth; an external flood map
+  may be used once and labelled strictly as a sanity check on shape, not validation.
 
 ## Reproduce
 
@@ -74,8 +84,9 @@ python3 hazards/flood.py scenes/tile.npz 0.3 0.6 1.0
 python3 hazards/stub.py scenes/tile.npz
 ```
 
-Bare-earth experiment: `capstone/phase5/bare_earth.py`. Flood panel:
-`capstone/phase2/flood_panel.py`.
+Bare-earth experiment: `evaluation/bare_earth.py` (historical path `capstone/phase5/bare_earth.py`).
+Flood panel: `evaluation/flood_panel.py` (historical path `capstone/phase2/flood_panel.py`).
+Scene-suggested default level: `evaluation/flood_level_default.py` → `evaluation/flood_level_default.json`.
 
 ## Change 28 Dec 2026: datum before the filter, and what counts as obstruction
 

@@ -1,142 +1,119 @@
-# Capstone Task Tracker — "The Order to Build Your 3D Disaster Demo"
+# Aether Capstone Roadmap
 
-Source overview: `https://files.instinct.com/0rep7ji2gy48-the-order-to-build-your-3d` (written 23 Dec 2026 · 10 phases · ~19 weeks part-time).
+> **Main source of truth:** [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md). This roadmap replaces the earlier 10-phase / 19-week plan and aligns milestones, closed experiments, limits, working rules, and the demo script directly with the project brief.
 
-> **Core rule:** Build **Flood + Evacuation** first (one image in -> 3D town, water at a level you choose, evacuation route from every building). Treat **Fire + Wind** as extensions on top of a working scene. **This is a what-if tool, not a forecast.**
-
----
-
-## Current Snapshot (Verified Against Repo)
-
-| Phase | Target | Current Status | Notes / Evidence |
-|---|---|---|---|
-| **1** | Baseline heights scored on unseen GAMUS | **Done** | 99 test tiles (40 DC, 59 NYC): RMSE `7.87 m`, MAE `4.96 m`, bias `+2.63 m`, `r = 0.650` ([docs/PHASE1_BASELINE.md](../docs/PHASE1_BASELINE.md)) |
-| **2** | One shared scene file (`.npz` + `.json` + `.tif`) | **Done** | Implemented in [backend/scene_contract.py](../backend/scene_contract.py), [backend/make_scene.py](../backend/make_scene.py), [backend/app.py](../backend/app.py) (`/predict`), [backend/hazards/stub.py](../backend/hazards/stub.py) ([docs/PHASE2_SCENE_CONTRACT.md](../docs/PHASE2_SCENE_CONTRACT.md)) |
-| **3** | Heights in metres (retrain decoder on GAMUS) | **Not started / Open** | Still using SIH26 checkpoint (`aether_height_dav2s.pt`); towers >30 m collapse (`-11.39 m` bias, `r = -0.267`) |
-| **4** | 6-class segmenter (buildings, roads, water, vegetation, ground) | **Reopened (Run 2 pending)** | Run 1 failed [PROTOCOL_seg6.md](../training/PROTOCOL_seg6.md) (random init, constant LR, absent-class IoU 0). [PROTOCOL_seg6_addendum.md](../training/PROTOCOL_seg6_addendum.md) fixes all three in `train_segmenter.py` & `colab_seg6.ipynb`; Run 2 decides whether to ship or keep rules (stop rule: pooled mean `< 0.45` or building `< 0.50`; still need 5-image road overlay check incl. 2 Indian scenes) |
-| **5** | Bare earth (buildings + canopy removed) | **Done (v2)** | Progressive opening + datum shift + canopy masking: `0.27 m` median / `0.62 m` mean on 8 open-ground tiles ([docs/PHASE5_6_BARE_EARTH_FLOOD.md](../docs/PHASE5_6_BARE_EARTH_FLOOD.md)); needs 6-class mask for under-tree refinement |
-| **6** | Flood at 3 levels + animated 3D overlay | **Mostly done** | [backend/hazards/flood.py](../backend/hazards/flood.py) works; `POST /hazards` + flat water-level sheet wired in [frontend/src/components/ThreeScene.jsx](../frontend/src/components/ThreeScene.jsx). Needs real-image visual check + rising-level animation + JRC sanity check |
-| **7** | Evacuation routing on extracted road graph | **Mostly done** | [backend/hazards/evac.py](../backend/hazards/evac.py) builds skeleton graph + flood cuts + polylines; wired to `/hazards` & viewer. Still missing: width-to-speed costing (SpaceNet), custom shelter picker, visual verification on 3 scenes |
-| **8** | Fire & Wind simulations | **Backend CLI done** | [backend/hazards/fire.py](../backend/hazards/fire.py) and [backend/hazards/wind.py](../backend/hazards/wind.py) run on `.npz` scenes ([docs/PHASE8_FIRE_WIND.md](../docs/PHASE8_FIRE_WIND.md)); **not yet wired into `POST /hazards` / frontend UI** |
-| **9** | One-page unified UI (< 2 min end-to-end on laptop) | **Partly done** | Viewer has upload, GSD, flood slider & routes, walk/fly-through/GLB export; still need fire/wind controls, density constant, performance check (<2 min), and visual sign-off |
-| **10** | Final evaluation table, report & 5-min video | **Not started** | Cross-landscape eval (urban, sparse, hilly, vegetated), JRC check, Indian building storey check (30 buildings), report & video |
+> **Core rule:** **One image is the only runtime input.** Everything not visible in the picture ships as a labelled estimate or simulation — never as a hidden data fetch or an unverified measurement.
 
 ---
 
-## Immediate Next Actions ("This Week")
+## Six-Month Plan (One Checkpoint per Month)
 
-- [ ] **Settle the open project decisions** (see *"What Only You Can Settle"* below — especially demo city: Mumbai vs Punjab, and what the panel grades on).
-- [ ] **Visually verify the current viewer end-to-end** with the running app (`backend/app.py` + `frontend` on `http://localhost:5173`): upload an image (e.g. Boston sample or GAMUS tile), run flood + evacuation overlay, and confirm the water plane and route lines look right on screen.
-- [ ] **Decide Phase 3 vs Phase 8/9 priority** (Phase 4 Run 2 is pending under [PROTOCOL_seg6_addendum.md](../training/PROTOCOL_seg6_addendum.md); rules-based fuel stays unless Run 2 passes):
-  - **Phase 8/9 (Viewer & Hazards):** Wire `fire.py` and `wind.py` into `POST /hazards` and `ThreeScene.jsx`, add rising-water animation, and check `< 2 min` end-to-end runtime.
-  - **Phase 3 (Heights in metres):** Prepare GAMUS multi-resolution training (`0.33 m`, `0.5 m`, `1 m`, `2 m`) for a DepthAnything-V2-Small metric decoder head (~25 GB DC or ~18 GB NYC) — or check with your guide whether marks prioritize 3D/hazards or height accuracy first.
+Per [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md) Section 9. If a month's outcome cannot be reached, state which month the item dies in and why.
 
----
-
-## Detailed Phase-by-Phase Tasks
-
-### Phase 1 · Weeks 1–2 — A number for the heights you have now *(Done)*
-- [x] Pull GAMUS test tiles (`evaluation/fetch_tiles.py`, 40 DC + 59 NYC).
-- [x] Score existing `aether_height_dav2s.pt` on unseen tiles (`evaluation/eval_heights.py`, `evaluation/aggregate.py`).
-- [x] Record RMSE (`7.87 m`), MAE (`4.96 m`), bias (`+2.63 m`), Pearson `r` (`0.650`), and band breakdown in `README.md` & `docs/PHASE1_BASELINE.md`.
-- **Done when:** Four numbers in the README, measured on tiles the model never saw. *(Met)*
-
-### Phase 2 · Week 2 — One scene file everything else reads *(Done)*
-- [x] Define `Scene` contract (`height`, `bare_earth`, `building`, `road`, `fuel`, `mpp`) in `backend/scene_contract.py` (`.npz` + `.json` + GeoTIFF).
-- [x] Update `backend/app.py` (`/predict`) and `backend/make_scene.py` to emit the scene file.
-- [x] Build `backend/hazards/stub.py` to verify shared bounds and scale.
-- **Done when:** A saved scene loads in the viewer and in a stub hazard script, and both report the same bounds and scale. *(Met)*
-
-### Phase 3 · Weeks 3–6 — Heights in metres *(Open — Hardest Technical Step)*
-> **Fallback rule (decided upfront):** If RMSE on buildings `< 15 m` is still worse than `~3 m` after 2 weeks of training, stop and switch to **one height per building polygon** instead of per-pixel depth.
-- [ ] Download GAMUS training & validation splits (`earthflow/GAMUS` on Hugging Face: DC ~25 GB full / ~21 GB train+val, or NYC ~18 GB).
-- [ ] Train a small metric decoder head on frozen Depth Anything V2 Small (518 px, batch 4, mixed precision on 6 GB VRAM or Colab T4).
-- [ ] Include multi-scale training augmentation (native `0.33 m` + downsampled `0.5 m`, `1.0 m`, `2.0 m`).
-- [ ] Evaluate on held-out city split by height band: `< 10 m`, `10–30 m`, `> 30 m` (RMSE & MAE).
-- [ ] Update `backend/aether_height_dav2s.pt` if the new head beats baseline (`7.87 m` RMSE), or trigger the per-polygon fallback if `< 15 m` RMSE stays `> 3 m`.
-- **Done when:** RMSE and MAE on held-out tiles for buildings under `10 m`, `10 to 30 m`, and over `30 m`.
-
-### Phase 4 · Weeks 5–8 — Buildings, roads and fuel from one pass *(Reopened — Run 2 Pending)*
-- [x] Write pre-registered protocol (`training/PROTOCOL_seg6.md`), training script (`training/train_segmenter.py`), and Colab notebook (`training/colab_seg6.ipynb`); verify loop on CPU.
-- [x] Run 1 on Colab T4 (400 DC train tiles, 100 PHL val tiles, 5,000 steps at 512 px) — **FAIL**; post-mortem in `training/PROTOCOL_seg6_addendum.md` found 3 implementation defects (random weights instead of ADE pretrained, constant LR, absent-class IoU scored as `0.0`).
-- [x] Fix the 3 defects (`from_pretrained`, warmup+cosine schedule, full-tile pooled IoU) plus CUDA device placement and `--eval full` crop preservation in `training/train_segmenter.py` & `training/colab_seg6.ipynb`.
-- [ ] Run 2 on Colab T4 and score against both the original bar (`mean >= 0.55`, `tree >= 0.50`, `building >= 0.744`, `road >= 0.630`) and the addendum reading (`building >= 0.538`, `road >= 0.302`; stop rule: pooled mean `< 0.45` or building `< 0.50` -> keep rules permanently, no Run 3).
-- [ ] Save `seg6_report.json` in `training/` as recorded experimental evidence (and note the numbers in the report).
-- [ ] Visually inspect road mask overlays (from `aether_seg_b0_gamus.pt` or shipped `aether_seg6_b0.pt`) on **5 images, including 2 Indian images** (check narrow residential lanes against SpaceNet Mumbai).
-- **Done when:** IoU per class on held-out tiles (recorded), plus road overlays looked at on 5 images (2 Indian).
-
-### Phase 5 · Weeks 7–9 — Bare earth *(Done for v2; revisit after Phase 4)*
-- [x] Implement progressive morphological opening + datum shift + canopy masking in `backend/scene_contract.py` (`estimate_bare_earth`).
-- [x] Score against GAMUS open-ground labels (`0.27 m` median / `0.62 m` mean error on 8 tiles, `evaluation/bare_earth.py`).
-- [ ] *(If Phase 4 passes)* Swap height-based canopy mask for the trained 6-class tree mask and re-score under canopy.
-- [ ] Verify flood surface visibly follows terrain slope on a **hilly scene** (or document flat-plane fallback if used).
-- **Done when:** Ground error under `~1 m` on open cells, and a flood surface that visibly follows the real slope on a hilly scene.
-
-### Phase 6 · Weeks 9–11 — Flood *(Backend + Static Sheet Done; Needs Animation & JRC Check)*
-- [x] Implement edge-connected flood fill (`backend/hazards/flood.py`) and test at `0.3 m`, `0.6 m`, `1.0 m`.
-- [x] Wire `/hazards` in `backend/app.py` and render level translucent water sheet in `ThreeScene.jsx`.
-- [ ] Visually verify the 3D flood surface on **3 scenes** at **3 water levels** (`0.3 m`, `0.6 m`, `1.0 m`) in a real browser.
-- [ ] Animate the water level rising in the 3D viewer and keep the water-level number visibly pinned on screen.
-- [ ] Run one sanity check of flood extent against **JRC flood depth layers** for the report.
-- **Done when:** A depth raster at three levels on three scenes, and the flood surface inside the fly-through.
-
-### Phase 7 · Weeks 11–13 — The route out *(Graph + Routing Done; Needs Width Speeds, Shelters & Visual Check)*
-- [x] Skeletonize road mask into junction/dead-end graph and run Dijkstra with flood-cut edges (`backend/hazards/evac.py`).
-- [x] Draw road graph & route polylines in viewer (`RouteLines` in `ThreeScene.jsx`).
-- [ ] Estimate road speed from **road width** (checked/calibrated against SpaceNet road speed labels) instead of flat `1.4 m/s`.
-- [ ] Allow user-picked **shelter points** on the map (or largest open ground cluster) instead of only scene-edge exits.
-- [ ] Capture and verify screenshots on **3 scenes** with the **road graph visible**, including 1 case where flood cuts the short route and evacuation finds the longer detour.
-- **Done when:** Routes drawn for every building on 3 scenes with the graph visible, and 1 flood-reroute case verified.
-
-### Phase 8 · Weeks 13–15 — Fire and wind *(CLI Done; Needs Viewer Integration & Checks)*
-- [x] Implement cellular fire spread (`backend/hazards/fire.py`) and vortex wind building-damage model (`backend/hazards/wind.py`).
-- [x] Measure on `DC_10_20` (`docs/PHASE8_FIRE_WIND.md`).
-- [ ] Expose fire and wind parameters (`wind speed`, `wind direction`, `fuel moisture`) in `POST /hazards` (or dedicated endpoint) returning the standard texture/damage grid.
-- [ ] Render fire spread overlay (showing downwind lean when direction changes) and building wind-damage classes in `ThreeScene.jsx`.
-- [ ] Sanity-check `guess_fuel` / 6-class fuel map against **ESA WorldCover** for the report.
-- **Done when:** A 30-step spread where changing wind direction changes the shape, and a damage map with a count of affected buildings.
-
-### Phase 9 · Weeks 15–17 — One page *(Partly Done)*
-- [x] Keep walk mode, cinematic camera (`FrameCamera`), and GLB export working alongside upload & GSD controls.
-- [x] Flood level slider + `/hazards` integration in `App.jsx`.
-- [ ] Unify all **4 user inputs** (+ density constant for people/m^2 of roof) on one page:
-  1. Metres per pixel (`gsd_m`)
-  2. Water level
-  3. Wind speed and direction
-  4. Fuel moisture
-- [ ] Optimize rendering performance if needed (decimate terrain, instance buildings, keep hazard layers as textures rather than dense meshes).
-- [ ] Benchmark end-to-end latency on a fresh 1024-px image on your laptop (**target: `< 2 minutes`**, zero manual steps).
-- **Done when:** A fresh image runs end-to-end in under two minutes with no manual steps, on your own laptop.
-
-### Phase 10 · Weeks 17–19 — Score it, write it, show it *(Not Started)*
-- [ ] Build final evaluation table across **4 scene types**: `urban`, `sparse`, `hilly`, `vegetated`:
-  - Height RMSE, MAE, Pearson `r` (by height band)
-  - Segmentation IoU (per class)
-  - Flood extent check vs JRC
-  - Evacuation route sanity check
-- [ ] **Indian building height field check:** Pick 30 Indian buildings in your demo scene, count storeys (`~3 m` per storey), and report the model error honestly.
-- [ ] Verify every number in the report traces back to a reproducible script in `evaluation/` or `training/`.
-- [ ] Write final report (explicitly including the 7 limitations + SIH26 attribution) and record the **5-minute demo video**.
-- **Done when:** Report submitted, demo recorded, and each figure traceable to a script.
+| Month | Target Date | Demonstrable Outcome | Status / Notes |
+| --- | --- | --- | --- |
+| **Month 1** | End of January | **Whole chain on an Indian image, in a browser, with every limit visible on screen.** Upload → fly-through → flood (scene-suggested level) → routes → fire/wind simulations resolved to one model each. Target `< 30 s` single-core CPU. | **In progress.** Flood + evac wired in `/hazards`; fire & wind CLI done but not yet wired into `/hazards` (frontend had a separate browser-only fire animation — must be one backend model each). Evidence & limits panel alignment underway. |
+| **Month 2** | End of February | **The height question decided by measurement.** Either a height head beating reference RMSE (`7.87 m`) on held-out tiles, or per-scene calibration reducing bias without claiming metres. If it misses, **stop claiming metres anywhere, permanently.** | **Open.** Current checkpoint (`aether_height_dav2s.pt`): RMSE `7.87 m`, MAE `4.96 m`, bias `+2.63 m`, `r = 0.650` on 99 GAMUS test tiles; towers `>30 m` bias `-11.39 m`, `r = -0.267`. Constant-offset subtraction is closed. |
+| **Month 3** | End of March | **Indian imagery decision in writing.** Either a lawful free source (named source + licence) or the written finding that no lawful sub-metre Indian source exists; segmenter scored on held-out Indian tiles from it. | **Open (constraint recorded).** Current finding: no free, lawful sub-metre Indian training imagery exists; commercial imagery is excluded entirely. Indian road layer leans on classical ridge arm + 2–98% contrast stretch. |
+| **Month 4** | End of April | **The evidence table:** 4 landscapes (urban, sparse, hilly, vegetated), ~30 hand-measured Indian building height checks (storey estimate), and 1 external flood comparison labelled strictly as a **sanity check**. | **Not started.** |
+| **Month 5** | End of May | **Written report and 5-minute recorded demo.** Every number traces to a script, failed experiments included. **No code changes after week 1.** | **Not started.** |
+| **Month 6** | End of June | **Submission, rehearsal, and fixing what the rehearsal breaks.** Nothing new. | **Not started.** |
 
 ---
 
-## Seven Known Weaknesses (Must Appear in Report & Slides)
+## Component Status (Mapped to Earlier Phases)
 
-1. **Indian building heights:** GAMUS is US cities (DC, NYC, PHL); Indian heights are unmeasured without the 30-building storey check.
-2. **Scale:** Single RGB images have no metric scale; metres-per-pixel is a user-supplied assumption, never a hidden default.
-3. **Flood edges on flat ground:** 20 cm of water level moves flood boundaries by hundreds of metres on flat terrain—always show 3 levels, never 1 number.
-4. **Fire fuel:** Green vs dry vegetation look identical in RGB; the moisture slider carries what the image cannot show.
-5. **Wind:** Vortex + exposure factor is a simulation, never a forecast or probability.
-6. **Roads:** Missing a narrow lane silently alters evacuation routes—always draw the extracted road graph on every screenshot.
-7. **Tall buildings:** Error concentrates in the long tail (`>30 m` towers underpredicted).
+| Earlier Phase | Component | Status | Evidence / Key Caveat |
+| --- | --- | --- | --- |
+| Phase 1 | Height baseline (unseen GAMUS) | **Done** | 99 tiles (40 DC, 59 NYC): RMSE `7.87 m`, MAE `4.96 m`, bias `+2.63 m`, `r = 0.650` ([docs/PHASE1_BASELINE.md](../docs/PHASE1_BASELINE.md)). Units remain **model height units, metres not verified**. |
+| Phase 2 | Scene contract (`.npz` + `.json` + `.tif`) | **Done (minor metadata gap)** | [backend/scene_contract.py](../backend/scene_contract.py), [docs/PHASE2_SCENE_CONTRACT.md](../docs/PHASE2_SCENE_CONTRACT.md). *Gap vs brief:* `road_arm` and contrast-stretch flags not yet recorded in `Scene.meta`; `mpp` defaults to `1.0` instead of explicit `"unknown"`. |
+| Phase 3 | Height model improvement | **Open (Month 2)** | Multi-resolution head or non-metric per-scene calibration. Constant-offset subtraction closed. Pre-registered fallback: stop claiming metres permanently. |
+| Phase 4 | 6-class segmenter | **CLOSED (Failed)** | Per brief Section 4: **failed at 0.452 vs 0.55 bar; not retried. Fuel is coarse rules permanently.** *(Repo note: `training/PROTOCOL_seg6_addendum.md` still shows Run 2 pending and no `seg6_report.json` is committed here — verify/reconcile once Run 2 output is archived.)* |
+| Phase 5 | Bare earth (buildings + obstructions removed) | **Done (datum-first)** | 28 Dec update in `scene_contract.py`: datum set at 5th percentile before filter, non-road >3 m masked out. 8 GAMUS tiles ([evaluation/bare_earth_fill.json](../evaluation/bare_earth_fill.json)): median `0.35 → 0.13 m`, mean `1.11 → 0.97 m`, p95 `4.40 → 4.28 m` (8/8 improved). Reports `bare_earth_interpolated_pct`. |
+| Phase 6 | Flood scenario | **Done (scenario)** | Edge-connected fill + scene-suggested default level (`suggest_levels` in [backend/hazards/flood.py](../backend/hazards/flood.py)): median **15%** (range 14–16%) vs fixed 0.6 m median **40%** ([evaluation/flood_level_default.json](../evaluation/flood_level_default.json)). Flat-terrain ±20 cm swing up to 23.1 pts ([evaluation/flood_sensitivity.json](../evaluation/flood_sensitivity.json)). Needs real-image visual check. |
+| Phase 7 | Evacuation routing | **Done (geometric only)** | Skeletonized road graph + flood-cut edges ([backend/hazards/evac.py](../backend/hazards/evac.py), [docs/PHASE7_EVACUATION.md](../docs/PHASE7_EVACUATION.md)). **Road width-to-speed conversion is CLOSED.** Flat-ground 0.6 m cut-off is expected behaviour; show and explain it. |
+| Phase 8 | Fire & wind | **CLI done — wire into `/hazards`** | [backend/hazards/fire.py](../backend/hazards/fire.py) (cellular automaton, guessed fuel) and [backend/hazards/wind.py](../backend/hazards/wind.py) (**simulation — must be framed as relative exposure ranking, NOT pressure**, [docs/PHASE8_FIRE_WIND.md](../docs/PHASE8_FIRE_WIND.md)). Not yet wired into `POST /hazards`. |
+| Phase 9 | One-screen viewer & limits | **In progress (Month 1)** | Single-screen workflow, walk mode, cinematic fly-through, GLB + GeoTIFF exports, `/validate` panel, always-visible limits panel. Working target: `< 30 s` on a single CPU core (no GPU, no network). |
+| Phase 10 | Evaluation table, report, demo | **Not started (Months 4–6)** | 4 landscapes, ~30 hand-measured buildings, 1 sanity-check flood comparison, report with failed experiments, 5-min recorded demo, rehearsal. |
 
 ---
 
-## Decisions Only You Can Settle
+## Closed Decisions (Do Not Reopen)
 
-- [ ] **Demo scene:** Use **Mumbai** (sharp, free Indian urban imagery) and keep one **Punjab** frame (10 m Sentinel) as the future-scope slide?
-- [ ] **Panel grading focus:** Ask your guide whether marks weigh **3D/hazard visuals** or **metric height accuracy** more heavily (decides where the final 6 weeks go).
-- [ ] **Training compute:** Local 6 GB RTX 4050 vs free Colab T4 vs Colab Pro.
-- [ ] **Disk budget:** ~25 GB for full GAMUS Washington (or ~21 GB train+val only).
-- [ ] **SIH26 reuse & visibility:** Confirm rules with your guide for building on SIH26 and keeping the repo private vs public (always disclose SIH26 lineage in the report).
+Per [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md) Section 4:
+
+- **Verified metric heights (as currently earned):** Closed — unverified until a Month 2 experiment earns it. Subtracting a constant to hide open-ground bias is closed.
+- **Six-class segmenter:** Closed — failed at `0.452` vs `0.55` per brief. Fuel stays coarse rules permanently.
+- **Sub-metre free lawful Indian training imagery:** Closed — none exists. Commercial imagery of any resolution is excluded from training, figures, reports, and submissions.
+- **Suppressing ridge pixels inside predicted building footprints:** Closed — null result (2 of 50 sampled village false positives removed).
+- **Road speed inferred from road width:** Closed — needs unavailable Indian road vectors.
+- **Fire and wind as physical/predictive models:** Closed — labelled simulations only.
+- **Flood extent as a prediction/forecast:** Closed — what-if scenario on estimated ground only.
+- **A second city in the demo:** Closed — one Indian scene done well beats two done badly.
+- **SpaceNet 5 Mumbai road fine-tune (`aether_seg_b0_india_spacenet5_mumbai`):** **FAILED** pre-registered bar (**NOT deployed**; `backend/aether_seg_b0_gamus.pt` remains active). Report/notebook: `training/aether_seg_b0_india_report.json`, `training/Aether_India_Finetune.ipynb`. 102 held-out chips (`USE_CONTRAST_STRETCH: true`, GSD `0.30612 m/px`): road IoU `0.1408 → 0.2951` (`+0.1543`, bar `>= +0.05` **PASS**), 3 px centreline hit `19.8% → 45.99%` (`+26.19 pp`, bar `>= +10.0 pp` **PASS**), deployed-path 40-chip road IoU `0.1294 → 0.2343`, **building pixel share `0.13864 → 0.00091` (`0.0066×`, `33.76 → 1.05` comps/chip, bar `0.70..1.50` FAIL)**; `gamus_val: null`. *Caveat:* public commercial-satellite road dataset (roads-only labels, no building GT); verify licence/submission policy against `AETHER_PROJECT_BRIEF.md` Section 3.
+- **SpaceNet 5 Mumbai Experiment 2 (`aether_seg_b0_india_exp2_roadarm`):** **Both arms PASSED all pre-registered bars** (licence gate **approved by owner 2026-12-28**: *"yes mumbai weights are allowed as this project is being made for india"*; `backend/aether_seg_b0_gamus.pt` remains untouched default until promoted explicitly; Arm B active in running dev preview via `AETHER_SEG_WEIGHTS=aether_seg_b0_india_frozenbn.pt`). Protocol/notebook/report: [training/PROTOCOL_seg_road_mumbai.md](../training/PROTOCOL_seg_road_mumbai.md), `training/Aether_India_RoadArm.ipynb`, `training/aether_seg_b0_india_exp2_report.json`. `Tesla T4`, `BATCH=16`, `STEPS_PER_EPOCH=63`, `LR=0.00012`, `USE_CONTRAST_STRETCH: true`, GSD `0.30612 m/px`, `100%` of `1,016` chips RAM-cached (`4.8 GB` + `204.7 MB` `np.packbits` masks), 102 held-out chips, `gamus_val: null`, heights untouched:
+  - **Arm B (`aether_seg_b0_india_frozenbn.pt`, 3-class drop-in, `152.8 s` train, `7.2 GB` VRAM):** road IoU `0.1408 → 0.2607` (`+0.1199` PASS), 3 px centreline hit `19.8% → 35.26%` (`+15.46 pp` PASS), building share `0.13864 → 0.13769` (`0.9931×`, `33.76 → 33.41` comps/chip PASS), pseudo-building IoU vs base `0.8619` PASS, all 6 BN/class-2 freeze checks exact `true`, deployed-path 40-chip road IoU `0.1294 → 0.2012` (prec `0.2695 → 0.3573`, rec `0.1992 → 0.3152`). Opt-in via `AETHER_SEG_WEIGHTS=aether_seg_b0_india_frozenbn.pt`.
+  - **Arm A (`aether_seg_b0_india_roadonly.pt`, 2-class road-only head, `121.1 s` train, `7.27 GB` VRAM):** road IoU `0.1408 → 0.3116` (`+0.1708` PASS), 3 px centreline hit `19.8% → 45.10%` (`+25.30 pp` PASS), frozen base building share `0.13864` (`1.000×` by construction; `0.9822×` post-road-override). NOT drop-in; requires owner-approved separate commit in `backend/segmentation_model.py` (Rule 7).
+
+---
+
+## Immediate Actions (Month 1 Focus)
+
+- [ ] Reproduce the three anchor numbers locally (per brief Section 10): height error on held-out tiles, flood level behaviour, and road agreement against the public reference.
+- [ ] Resolve the two half-built hazards: **one model each, inside `backend/hazards/` only** (wire `fire.py` and `wind.py` into `POST /hazards`; remove any duplicate client-side fire simulation math; reframe `wind.py` as relative exposure ranking, not pressure).
+- [ ] Surface all evidence labels in the viewer **without hovering**: unverified height units, assumed vs real `mpp`, `bare_earth_interpolated_pct`, which road arm drew the layer, 2–98% contrast stretch note, flood-as-scenario, fire/wind-as-simulations, resolution limit, single-image snapshot, and count of buildings at minimum display height.
+- [ ] Add missing contract metadata in `backend/scene_contract.py` (`road_arm`, contrast-stretch flag, explicit unknown `mpp` when missing).
+- [ ] Verify end-to-end single-core CPU latency `< 30 s` on an Indian tile (baseline per brief: ~17 s, 55 buildings on a village tile).
+- [ ] Visually verify the 3D scene, flood (scene-suggested level), routes, fire, wind, exports (`.glb` + `.tif`), and `/validate` panel in a real browser.
+
+---
+
+## The Five-Minute Demo Checklist
+
+Per [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md) Section 5:
+
+1. **Upload an Indian satellite tile.** 3D textured surface, extruded buildings, drawn roads. State the timing out loud.
+2. **Fly through it.** Walk mode, then cinematic path. Enter a pixel size if missing and state you are *assuming* a scale, not knowing it.
+3. **Turn on flood.** Water at the level the scene suggested (not a fixed default); buildings losing their route marked. State it is a scenario.
+4. **Show fire, then wind.** Both labelled as simulations, both naming their inputs (guessed fuel, estimated height).
+5. **Show evacuation routes** and the count of buildings losing access at that level.
+6. **Open the limits panel and read it out from the app** (not from slides).
+
+---
+
+## The Eight Limits (Must Appear in App, Report, and Demo)
+
+Per [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md) Section 7:
+
+1. **Heights are not verified metres.** Model height units, error of several metres, towers worse.
+2. **Flood extent is a what-if on estimated ground, not a prediction.** On flat terrain it is all-or-nothing between 5 and 10 cm. Never animate it as a forecast.
+3. **Village lanes sit at the resolution limit.** At ~0.5 m/px, roof edges, gaps between houses, and lanes produce the same edge signal.
+4. **The road layer depends on a classical ridge detector on Indian imagery.** The learned arm contributes almost nothing there.
+5. **The segmenter needs a 2–98% contrast stretch on hazy, low-contrast input.** Without it, nothing.
+6. **Precision against a public reference is a lower bound**, because the reference is thinly mapped and its road width is a buffer, not a measurement.
+7. **Fire and wind are simulations.** Fuel load and moisture are not visible in one image.
+8. **The scene is one image at one moment.** No season, time of day, upstream catchment, drainage, or population.
+
+---
+
+## The Eight Working Rules
+
+Per [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md) Section 8:
+
+1. **One change per commit, with a measured number in the message.**
+2. **One script per claim**, writing its result next to itself, committed with the change.
+3. **A pre-registered bar for every experiment.** Misses are recorded as failures; never move the bar and retry.
+4. **Labels travel with the numbers.**
+5. **A regression check before any change to a model path.**
+6. **Nothing reaches across the scene contract.**
+7. **Never push to the owner's repository from an agent.** Work on a branch; road code changes go in their own commit and the owner is told.
+8. **Re-run before quoting.** If a document contradicts committed code, the document is wrong and the code is right.
+
+---
+
+## Open Decisions to Settle in Writing
+
+- [ ] **Named Indian dataset & licence (Month 3):** Decide between using the best lawfully trainable coarser Indian source vs keeping American imagery for height work while leaning on the classical ridge arm on Indian demo tiles — record source and licence in writing. (No commercial imagery; no second demo city.)
+- [ ] **Archive `seg6` run artifact:** Confirm/commit the `0.452` run output (or reconcile with `training/PROTOCOL_seg6_addendum.md`) so the closed experiment has a reproducible script + JSON record in the repo.
+- [ ] **Training compute & disk budget (Month 2):** Local 6 GB GPU vs free Colab T4 for the Month 2 height experiment (~25 GB full GAMUS DC or ~21 GB train+val).
+- [ ] **SIH26 lineage disclosure:** Keep explicit attribution of carried-over SIH26 components in the report and confirm repo visibility rules with the guide.

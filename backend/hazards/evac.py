@@ -1,16 +1,17 @@
-"""Evacuation: the road graph, the routes, and what the flood does to them.
+"""Evacuation: geometric shortest-path routing on the extracted road mask.
 
     python hazards/evac.py scene.npz photo.png out.png [--level 0.6]
 
 Two outputs from one pass:
   - the road graph, skeletonized from the road mask, drawn on the image so a missed
     lane is visible instead of silent;
-  - a route polyline for every building to the nearest way off the scene, with its
-    walking time, computed twice: dry, and with the chosen flood level cutting edges.
+  - a route polyline for every building to the nearest way off the scene, computed dry
+    and with the chosen water depth map closing road pixels deeper than 0.3 m.
 
-Cost surface per metre walked: 1.4 m/s on road, 1.0 open, 0.6 inside a building,
-0.4 wading, cut above the chosen depth. Speeds are assumed. There is no crowd, no
-capacity and no bridge status.
+This is a geometric routing result and nothing more. Assumed fixed walking speeds
+(1.4 m/s on road, 0.4 m/s wading, 0.6 m/s building access leg) are used only to build
+the shortest-path cost surface. There is no vehicle model, no road-width-to-speed
+conversion, no capacity, no traffic, and no crowd behaviour.
 """
 import argparse
 import json
@@ -26,9 +27,15 @@ from skimage.morphology import skeletonize
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scene_contract import Scene  # noqa: E402
+from hazards import scene_labels  # noqa: E402
 from hazards.flood import flood_depth  # noqa: E402
 
 SPEED = {"road": 1.4, "open": 1.0, "building": 0.6, "wading": 0.4}
+ROUTING_NOTE = (
+    "geometric shortest path on the extracted road mask with fixed assumed walking speeds; "
+    "road pixels deeper than 0.3 m are closed. No vehicle model, no road-width-to-speed "
+    "conversion, no capacity, no traffic, and no crowd behaviour"
+)
 
 
 def road_graph(scene):
@@ -54,12 +61,17 @@ OFF_ROAD = 1e6    # routes travel on the extracted road graph, not across garden
 MAX_WADE_M = 0.3  # deeper than this and the road is closed to a person carrying a child
 
 
-def cost_surface(scene, level=0.6):
+def cost_surface(scene, level=0.6, depth=None):
     """Cost per metre on the road graph. Off-road is effectively closed: the route has to
     follow the roads the mask found, and a building reaches the graph by a straight access
     leg added afterwards. Letting it walk across open ground made every route a straight
     diagonal, which looked confident and was not what the plan asks for."""
-    depth, _ = flood_depth(scene, level)
+    if depth is None:
+        depth, _ = flood_depth(scene, level)
+    else:
+        depth = np.asarray(depth, np.float32)
+        if depth.shape != scene.height.shape:
+            raise ValueError(f"depth shape {depth.shape} != scene shape {scene.height.shape}")
     cost = np.full(scene.height.shape, OFF_ROAD, np.float32)
     road = scene.road > 0
     cost[road] = 1.0 / SPEED["road"]
@@ -77,12 +89,22 @@ def exits(scene):
     return road_edge if road_edge.any() else edge
 
 
-def _no_exit(scene, level):
-    lab, n = ndimage.label(scene.building > 0)
+def _no_exit(scene, level, points=None):
+    labels = scene_labels(scene)
+    if points is not None:
+        n = len(points)
+    else:
+        lab, n_all = ndimage.label(scene.building > 0)
+        n = sum(1 for i in range(1, n_all + 1) if (lab == i).sum() >= 40)
     out = [{"x": 0, "y": 0, "minutes": None, "px": 0, "access_m": None} for _ in range(n)]
     return ({"level_m": level, "buildings": n, "unreachable": n, "median_minutes": None,
              "p90_minutes": None, "max_minutes": None, "share_under_10_min": None,
-             "mean_route_m": None}, out)
+             "mean_route_m": None,
+             "routing_kind": "geometric_shortest_path_only",
+             "closure_threshold_m": MAX_WADE_M,
+             "assumed_speeds_ms": dict(SPEED),
+             **labels,
+             "note": ROUTING_NOTE}, out)
 
 
 def access_points(scene):
@@ -119,17 +141,23 @@ def access_points(scene):
     return points
 
 
-def routes(scene, level=0.6, points=None):
-    cost, cut = cost_surface(scene, level)
+def routes(scene, level=0.6, points=None, depth=None):
+    labels = scene_labels(scene)
+    if depth is None:
+        depth, _ = flood_depth(scene, level)
+    else:
+        depth = np.asarray(depth, np.float32)
+        if depth.shape != scene.height.shape:
+            raise ValueError(f"depth shape {depth.shape} != scene shape {scene.height.shape}")
+    cost, cut = cost_surface(scene, level, depth=depth)
+    points = points if points is not None else access_points(scene)
     src = exits(scene) & ~cut
     if not src.any():
-        return _no_exit(scene, level)
+        return _no_exit(scene, level, points=points)
     mcp = MCP_Geometric(np.where(cut, 1e6, cost))
     cum, _ = mcp.find_costs(np.argwhere(src))
     cum = np.where((cut | (cum > 1e4)), np.inf, cum)
 
-    depth, _ = flood_depth(scene, level)
-    points = points if points is not None else access_points(scene)
     from skimage.draw import line as _line
     out = []
     for p in points:
@@ -160,6 +188,11 @@ def routes(scene, level=0.6, points=None):
         "p90_minutes": round(float(np.percentile([r["minutes"] for r in ok], 90)), 2) if ok else None,
         "max_minutes": round(max(r["minutes"] for r in ok), 2) if ok else None,
         "share_under_10_min": round(float(np.mean([r["minutes"] < 10 for r in ok])), 3) if ok else None,
+        "routing_kind": "geometric_shortest_path_only",
+        "closure_threshold_m": MAX_WADE_M,
+        "assumed_speeds_ms": dict(SPEED),
+        **labels,
+        "note": ROUTING_NOTE,
     }
     return stats, out
 
@@ -205,6 +238,9 @@ def main():
     dry_ok = [r["minutes"] for r in dry_routes]
 
     result = {
+        "routing_kind": "geometric_shortest_path_only",
+        **scene_labels(scene),
+        "note": ROUTING_NOTE,
         "graph": {k: v for k, v in graph.items() if k not in ("skel", "nodes_mask")},
         "dry": dry_stats,
         "levels": [],

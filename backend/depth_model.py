@@ -19,8 +19,11 @@ _STD = np.array([0.229, 0.224, 0.225])
 
 class DepthEstimator:
     def __init__(self):
-        # Aerial-finetuned metric height model (above-ground metres, 1 gray level = 1 m).
+        # Aerial-finetuned height model (model height units; metres not verified).
         self.metric = os.path.exists(AETHER_HEIGHT_WEIGHTS) and not os.environ.get("AETHER_DEPTH_MODEL")
+        self.unit_status = (
+            "model height units; metres not verified" if self.metric else "relative, unitless"
+        )
         if self.metric:
             from transformers import AutoModelForDepthEstimation
             self.model = AutoModelForDepthEstimation.from_pretrained("depth-anything/Depth-Anything-V2-Small-hf")
@@ -67,7 +70,7 @@ class DepthEstimator:
         with torch.no_grad():
             out = self.model(pixel_values=x).predicted_depth
         out = torch.nn.functional.interpolate(out[:, None] if out.ndim == 3 else out, size=(h, w), mode="bilinear")[0, 0]
-        # Keep the unquantised float32 AGL (metres) for measurement/export; the uint8 PNG is display/legacy encoding only.
+        # Keep the unquantised float32 model height units (metres not verified) for measurement/export; the uint8 PNG is display/legacy encoding only.
         self.last_float = np.clip(out.numpy().astype(np.float32), 0, None)
         arr = np.clip(np.rint(out.numpy()), 0, 255).astype(np.uint8)
         buf = io.BytesIO()

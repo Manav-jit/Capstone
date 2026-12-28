@@ -1,3 +1,5 @@
+> **Pointer:** Historical SIH26 notes preserved verbatim below. For current scope, measured numbers, closed experiments, limits, and working rules, see [AETHER_PROJECT_BRIEF.md](AETHER_PROJECT_BRIEF.md) (main source of truth).
+
 # Aether SIH26 notes (experimental branch, not validated)
 
 Run: `pip install -r backend/requirements.txt`; place weights `backend/aether_height_dav2s.pt` (height, DepthAnything-V2-Small fine-tune)

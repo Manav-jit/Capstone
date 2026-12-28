@@ -8,8 +8,6 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
    Constants
    ═══════════════════════════════════════════ */
 const WORLD_SCALE = 1000;
-const FIRE_SPREAD_RADIUS = 40;       // world units — how far fire jumps
-const FIRE_SPREAD_INTERVAL = 2000;   // ms between spreads
 
 /* ═══════════════════════════════════════════
    Satellite texture loader (no suspense, blob-url safe)
@@ -167,7 +165,7 @@ function FloodLayer({ grid, dsmGrid, level, toWorld, maxH }) {
         t.magFilter = THREE.LinearFilter;
         t.needsUpdate = true;
         return t;
-    }, [grid, level]);
+    }, [grid]);
 
     const geom = useMemo(() => {
         if (!grid || !grid.values) return null;
@@ -187,7 +185,7 @@ function FloodLayer({ grid, dsmGrid, level, toWorld, maxH }) {
         for (let i = 0; i < w * h; i++) pos.setZ(i, surfaceZ);
         g.computeVertexNormals();
         return g;
-    }, [grid, dsmGrid, toWorld, maxH]);
+    }, [grid, dsmGrid, level, toWorld, maxH]);
 
     if (!geom || !tex) return null;
     return (
@@ -200,16 +198,196 @@ function FloodLayer({ grid, dsmGrid, level, toWorld, maxH }) {
 function RouteLines({ routes, dsmGrid, toWorld, maxH }) {
     if (!routes || !routes.length) return null;
     const dsm = dsmGrid && dsmGrid.values ? dsmGrid.values : null;
+    const maxR = dsmGrid && dsmGrid.height ? dsmGrid.height - 1 : 127;
+    const maxC = dsmGrid && dsmGrid.width ? dsmGrid.width - 1 : 127;
     return routes.map((r, i) => {
         const pts = (r.points || []).map(([u, v]) => {
-            const rr = Math.min(127, Math.max(0, Math.round(v * 127)));
-            const cc = Math.min(127, Math.max(0, Math.round(u * 127)));
+            const rr = Math.min(maxR, Math.max(0, Math.round(v * maxR)));
+            const cc = Math.min(maxC, Math.max(0, Math.round(u * maxC)));
             const ground = dsm && dsm[rr] ? Math.max(0, dsm[rr][cc] || 0) : 0;
             return [(u - 0.5) * WORLD_SCALE, toWorld(ground, maxH) + 8, (v - 0.5) * WORLD_SCALE];
         });
         if (pts.length < 2) return null;
         return <Line key={`route-${i}`} points={pts} color="#22d3ee" lineWidth={3} />;
     });
+}
+
+/* Pure display overlays for backend /hazards/fire (burn-time arrival grid)
+   and /hazards/wind (relative exposure gust field + top-ranked building markers).
+   Zero client-side simulation math. */
+function FireOverlay({ fireHazard, dsmGrid, toWorld, maxH }) {
+    const btGrid = fireHazard?.burn_time_grid || null;
+    const burnGrid = fireHazard?.grid || null;
+    const srcGrid = btGrid || burnGrid;
+
+    const tex = useMemo(() => {
+        if (!srcGrid || !srcGrid.values) return null;
+        const w = srcGrid.width, h = srcGrid.height;
+        let maxT = 1;
+        if (btGrid?.values) {
+            for (let r = 0; r < h; r++) {
+                for (let c = 0; c < w; c++) {
+                    const v = btGrid.values[r][c];
+                    if (v != null && Number.isFinite(v) && v > maxT) maxT = v;
+                }
+            }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        const img = ctx.createImageData(w, h);
+        for (let r = 0; r < h; r++) {
+            for (let c = 0; c < w; c++) {
+                const i = (r * w + c) * 4;
+                const bt = btGrid?.values?.[r]?.[c];
+                const burned = burnGrid?.values?.[r]?.[c] > 0 || (bt != null && Number.isFinite(bt));
+                if (!burned) {
+                    img.data[i + 3] = 0;
+                    continue;
+                }
+                const t = bt != null && Number.isFinite(bt) ? Math.min(1, bt / maxT) : 0.5;
+                // Early burn = bright orange-yellow, late burn = deep crimson
+                img.data[i] = Math.round(255 - 80 * t);
+                img.data[i + 1] = Math.round(185 * (1 - t) + 30);
+                img.data[i + 2] = 16;
+                img.data[i + 3] = 200;
+            }
+        }
+        ctx.putImageData(img, 0, 0);
+        const t = new THREE.CanvasTexture(canvas);
+        t.minFilter = THREE.LinearFilter;
+        t.magFilter = THREE.LinearFilter;
+        t.needsUpdate = true;
+        return t;
+    }, [srcGrid, btGrid, burnGrid]);
+
+    const geom = useMemo(() => {
+        if (!srcGrid || !srcGrid.values) return null;
+        const w = srcGrid.width, h = srcGrid.height;
+        const g = new THREE.PlaneGeometry(WORLD_SCALE, WORLD_SCALE, w - 1, h - 1);
+        const pos = g.attributes.position;
+        const dsm = dsmGrid?.values || null;
+        const maxR = dsmGrid?.height ? dsmGrid.height - 1 : 0;
+        const maxC = dsmGrid?.width ? dsmGrid.width - 1 : 0;
+        for (let r = 0; r < h; r++) {
+            for (let c = 0; c < w; c++) {
+                const dr = dsm ? Math.round((r / Math.max(1, h - 1)) * maxR) : 0;
+                const dc = dsm ? Math.round((c / Math.max(1, w - 1)) * maxC) : 0;
+                const v = dsm ? Math.max(0, dsm[dr][dc] || 0) : 0;
+                pos.setZ(r * w + c, (v <= 0 ? 0 : toWorld(v, maxH)) + 2.5);
+            }
+        }
+        g.computeVertexNormals();
+        return g;
+    }, [srcGrid, dsmGrid, toWorld, maxH]);
+
+    if (!geom || !tex) return null;
+    return (
+        <mesh geometry={geom} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.3, 0]} renderOrder={3}>
+            <meshBasicMaterial map={tex} transparent opacity={0.85} depthWrite={false} side={THREE.DoubleSide} />
+        </mesh>
+    );
+}
+
+function WindOverlay({ windHazard, dsmGrid, toWorld, maxH }) {
+    const grid = windHazard?.grid || null;
+
+    const tex = useMemo(() => {
+        if (!grid || !grid.values) return null;
+        const w = grid.width, h = grid.height;
+        let minV = Infinity, maxV = -Infinity;
+        for (let r = 0; r < h; r++) {
+            for (let c = 0; c < w; c++) {
+                const v = grid.values[r][c];
+                if (Number.isFinite(v)) {
+                    if (v < minV) minV = v;
+                    if (v > maxV) maxV = v;
+                }
+            }
+        }
+        const span = Math.max(1e-3, maxV - minV);
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        const img = ctx.createImageData(w, h);
+        for (let r = 0; r < h; r++) {
+            for (let c = 0; c < w; c++) {
+                const i = (r * w + c) * 4;
+                const norm = Math.max(0, Math.min(1, ((grid.values[r][c] ?? minV) - minV) / span));
+                // Relative exposure ramp: faint teal -> violet -> amber
+                img.data[i] = Math.round(56 + 189 * norm);
+                img.data[i + 1] = Math.round(189 * (1 - 0.55 * norm));
+                img.data[i + 2] = Math.round(248 * (1 - 0.75 * norm));
+                img.data[i + 3] = Math.round(45 + 145 * norm);
+            }
+        }
+        ctx.putImageData(img, 0, 0);
+        const t = new THREE.CanvasTexture(canvas);
+        t.minFilter = THREE.LinearFilter;
+        t.magFilter = THREE.LinearFilter;
+        t.needsUpdate = true;
+        return t;
+    }, [grid]);
+
+    const geom = useMemo(() => {
+        if (!grid || !grid.values) return null;
+        const w = grid.width, h = grid.height;
+        const g = new THREE.PlaneGeometry(WORLD_SCALE, WORLD_SCALE, w - 1, h - 1);
+        const pos = g.attributes.position;
+        const dsm = dsmGrid?.values || null;
+        const maxR = dsmGrid?.height ? dsmGrid.height - 1 : 0;
+        const maxC = dsmGrid?.width ? dsmGrid.width - 1 : 0;
+        for (let r = 0; r < h; r++) {
+            for (let c = 0; c < w; c++) {
+                const dr = dsm ? Math.round((r / Math.max(1, h - 1)) * maxR) : 0;
+                const dc = dsm ? Math.round((c / Math.max(1, w - 1)) * maxC) : 0;
+                const v = dsm ? Math.max(0, dsm[dr][dc] || 0) : 0;
+                pos.setZ(r * w + c, (v <= 0 ? 0 : toWorld(v, maxH)) + 3.2);
+            }
+        }
+        g.computeVertexNormals();
+        return g;
+    }, [grid, dsmGrid, toWorld, maxH]);
+
+    const topExposed = useMemo(() => {
+        const list = (windHazard?.buildings || []).slice();
+        list.sort((a, b) => (a.exposure_rank ?? 9999) - (b.exposure_rank ?? 9999));
+        return list.slice(0, 5);
+    }, [windHazard]);
+
+    const dsm = dsmGrid?.values || null;
+    const maxR = dsmGrid?.height ? dsmGrid.height - 1 : 0;
+    const maxC = dsmGrid?.width ? dsmGrid.width - 1 : 0;
+
+    return (
+        <group>
+            {geom && tex && (
+                <mesh geometry={geom} rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.3, 0]} renderOrder={3}>
+                    <meshBasicMaterial map={tex} transparent opacity={0.7} depthWrite={false} side={THREE.DoubleSide} />
+                </mesh>
+            )}
+            {topExposed.map((b, i) => {
+                if (b.x_norm == null || b.y_norm == null) return null;
+                const rr = dsm ? Math.min(maxR, Math.max(0, Math.round(b.y_norm * maxR))) : 0;
+                const cc = dsm ? Math.min(maxC, Math.max(0, Math.round(b.x_norm * maxC))) : 0;
+                const ground = dsm ? Math.max(0, dsm[rr][cc] || 0) : 0;
+                const wx = (b.x_norm - 0.5) * WORLD_SCALE;
+                const wz = (b.y_norm - 0.5) * WORLD_SCALE;
+                return (
+                    <Html key={`wind-b-${i}`} position={[wx, toWorld(ground, maxH) + 30, wz]} center zIndexRange={[8, 0]}>
+                        <div style={{
+                            background: 'rgba(88, 28, 135, 0.92)', color: '#faf5ff',
+                            border: '1px solid #c084fc', borderRadius: '4px',
+                            padding: '2px 6px', fontSize: '9px', fontWeight: 700,
+                            whiteSpace: 'nowrap', fontFamily: "'JetBrains Mono', monospace",
+                        }}>
+                            EXP #{b.exposure_rank ?? i + 1} ({Math.round((b.exposure_score ?? 0) * 100)}%)
+                        </div>
+                    </Html>
+                );
+            })}
+        </group>
+    );
 }
 
 /* ═══════════════════════════════════════════
@@ -570,126 +748,10 @@ function SOSBeacon({ position, id }) {
 }
 
 /* ═══════════════════════════════════════════
-   Evacuation Path — animated flowing dots
-   ═══════════════════════════════════════════ */
-function EvacuationPath({ from, to }) {
-    const ref = useRef();
-    const dashOffset = useRef(0);
-
-    // Create a curved path from SOS to exit
-    const curve = useMemo(() => {
-        const mid = new THREE.Vector3(
-            (from[0] + to[0]) / 2 + (Math.random() - 0.5) * 60,
-            3,
-            (from[2] + to[2]) / 2 + (Math.random() - 0.5) * 60
-        );
-        return new THREE.QuadraticBezierCurve3(
-            new THREE.Vector3(from[0], 3, from[2]),
-            mid,
-            new THREE.Vector3(to[0], 3, to[2])
-        );
-    }, [from, to]);
-
-    const points = useMemo(() => curve.getPoints(60), [curve]);
-
-    useFrame((_, delta) => {
-        if (ref.current) {
-            dashOffset.current -= delta * 15;
-            ref.current.material.dashOffset = dashOffset.current;
-        }
-    });
-
-    return (
-        <group>
-            {/* Main path line */}
-            <Line
-                points={points}
-                color="#22c55e"
-                lineWidth={3}
-                dashed
-                dashSize={6}
-                dashScale={1}
-                gapSize={4}
-                ref={ref}
-            />
-            {/* Glow line */}
-            <Line
-                points={points}
-                color="#4ade80"
-                lineWidth={1.5}
-                transparent
-                opacity={0.4}
-            />
-            {/* Exit marker */}
-            <mesh position={[to[0], 8, to[2]]}>
-                <coneGeometry args={[5, 10, 4]} />
-                <meshStandardMaterial color="#22c55e" emissive="#22c55e" emissiveIntensity={1} />
-            </mesh>
-            <Html position={[to[0], 22, to[2]]} center>
-                <div style={{
-                    background: 'rgba(34, 197, 94, 0.9)',
-                    color: 'white',
-                    padding: '2px 8px',
-                    borderRadius: '3px',
-                    fontSize: '9px',
-                    fontWeight: 'bold',
-                    fontFamily: "'JetBrains Mono', monospace",
-                    letterSpacing: '1px',
-                }}>
-                    RALLY POINT
-                </div>
-            </Html>
-        </group>
-    );
-}
-
-/* ═══════════════════════════════════════════
-   Animated Evacuee Dots
-   ═══════════════════════════════════════════ */
-function EvacueeDots({ from, to }) {
-    const groupRef = useRef();
-    const DOT_COUNT = 5;
-
-    const curve = useMemo(() => {
-        const mid = new THREE.Vector3(
-            (from[0] + to[0]) / 2 + (Math.random() - 0.5) * 40,
-            4,
-            (from[2] + to[2]) / 2 + (Math.random() - 0.5) * 40
-        );
-        return new THREE.QuadraticBezierCurve3(
-            new THREE.Vector3(from[0], 4, from[2]),
-            mid,
-            new THREE.Vector3(to[0], 4, to[2])
-        );
-    }, [from, to]);
-
-    useFrame((state) => {
-        if (!groupRef.current) return;
-        const t = state.clock.getElapsedTime();
-        groupRef.current.children.forEach((dot, i) => {
-            const progress = ((t * 0.15 + i / DOT_COUNT) % 1);
-            const pos = curve.getPoint(progress);
-            dot.position.copy(pos);
-        });
-    });
-
-    return (
-        <group ref={groupRef}>
-            {Array.from({ length: DOT_COUNT }).map((_, i) => (
-                <mesh key={i}>
-                    <sphereGeometry args={[2, 8, 8]} />
-                    <meshStandardMaterial color="#4ade80" emissive="#22c55e" emissiveIntensity={1.5} />
-                </mesh>
-            ))}
-        </group>
-    );
-}
-
-/* ═══════════════════════════════════════════
-   Building component with fire / heatmap
+   Building component with optional relative height tint
    Uses extruded polygon footprint from depth segmentation
    ═══════════════════════════════════════════ */
-function Building({ obj, index, scaledHeight, baseColor, showWireframe, isBurning, burnIntensity, showHeatmap, maxH, roofMap }) {
+function Building({ obj, scaledHeight, baseColor, showWireframe, showHeatmap, maxH, roofMap }) {
     const meshRef = useRef();
 
     // Roof/wall material pair for the photo-textured look
@@ -739,16 +801,7 @@ function Building({ obj, index, scaledHeight, baseColor, showWireframe, isBurnin
     // Determine color
     let color, emissive, emissiveIntensity;
 
-    if (isBurning) {
-        const fireT = Math.min(burnIntensity, 1);
-        color = new THREE.Color().lerpColors(
-            new THREE.Color('#f97316'),
-            new THREE.Color('#991b1b'),
-            fireT
-        );
-        emissive = new THREE.Color('#ff4500');
-        emissiveIntensity = 1.5 + Math.sin(Date.now() * 0.005) * 0.5;
-    } else if (showHeatmap) {
+    if (showHeatmap) {
         const ratio = obj.height / maxH;
         if (ratio > 0.65) {
             color = new THREE.Color().lerpColors(new THREE.Color('#f59e0b'), new THREE.Color('#dc2626'), (ratio - 0.65) / 0.35);
@@ -765,19 +818,11 @@ function Building({ obj, index, scaledHeight, baseColor, showWireframe, isBurnin
         emissiveIntensity = 0;
     }
 
-    // Animate fire flicker
-    useFrame(() => {
-        if (isBurning && meshRef.current) {
-            const flicker = 1 + Math.sin(Date.now() * 0.008 + index) * 0.02;
-            meshRef.current.scale.y = flicker;
-        }
-    });
-
     if (!geometry) return null;
 
     // Photo-textured path: roof shows the satellite image, walls stay shaded.
-    // Fire / heatmap / wireframe modes keep the original single material.
-    if (texturedMats && !isBurning && !showHeatmap && !showWireframe) {
+    // Relative height tint / wireframe modes keep the single material.
+    if (texturedMats && !showHeatmap && !showWireframe) {
         return (
             <mesh
                 ref={meshRef}
@@ -800,7 +845,7 @@ function Building({ obj, index, scaledHeight, baseColor, showWireframe, isBurnin
         >
             <meshStandardMaterial
                 color={color}
-                roughness={isBurning ? 0.7 : 0.55}
+                roughness={0.55}
                 metalness={0.05}
                 wireframe={showWireframe}
                 transparent={showWireframe}
@@ -808,68 +853,10 @@ function Building({ obj, index, scaledHeight, baseColor, showWireframe, isBurnin
                 emissive={emissive}
                 emissiveIntensity={emissiveIntensity}
             />
-            {!showWireframe && !isBurning && (
+            {!showWireframe && (
                 <Edges threshold={15} color="#1e293b" lineWidth={0.5} />
             )}
         </mesh>
-    );
-}
-
-/* ═══════════════════════════════════════════
-   Fire Smoke Particles (simple animated)
-   ═══════════════════════════════════════════ */
-function FireParticles({ sceneObjects, fireSet, toWorld }) {
-    const groupRef = useRef();
-    const bldgs = useMemo(() => sceneObjects.filter(b => b.type === 'building'), [sceneObjects]);
-    const maxH = useMemo(() => Math.max(...bldgs.map(b => b.height), 1), [bldgs]);
-
-    useFrame((state) => {
-        if (!groupRef.current) return;
-        const t = state.clock.getElapsedTime();
-        groupRef.current.children.forEach((particle, i) => {
-            particle.position.y += 0.3;
-            particle.material.opacity -= 0.003;
-            if (particle.material.opacity <= 0) {
-                // Reset particle
-                const data = particle.userData;
-                particle.position.set(
-                    data.baseX + (Math.random() - 0.5) * 10,
-                    data.baseY,
-                    data.baseZ + (Math.random() - 0.5) * 10
-                );
-                particle.material.opacity = 0.6;
-            }
-        });
-    });
-
-    const particles = useMemo(() => {
-        const result = [];
-        fireSet.forEach(idx => {
-            const obj = bldgs[idx];
-            if (!obj) return;
-            const wx = obj.cx * WORLD_SCALE;
-            const wz = -obj.cy * WORLD_SCALE;
-            const h = toWorld(obj.height, maxH);
-            for (let p = 0; p < 3; p++) {
-                result.push({
-                    baseX: wx + (Math.random() - 0.5) * 10,
-                    baseY: h + 5,
-                    baseZ: wz + (Math.random() - 0.5) * 10,
-                });
-            }
-        });
-        return result;
-    }, [fireSet, bldgs, maxH, toWorld]);
-
-    return (
-        <group ref={groupRef}>
-            {particles.map((p, i) => (
-                <mesh key={i} position={[p.baseX, p.baseY, p.baseZ]} userData={p}>
-                    <sphereGeometry args={[3, 6, 6]} />
-                    <meshBasicMaterial color="#555" transparent opacity={0.6} />
-                </mesh>
-            ))}
-        </group>
     );
 }
 
@@ -879,8 +866,7 @@ function FireParticles({ sceneObjects, fireSet, toWorld }) {
 const ExtractedCityLayer = ({
     sceneObjects,
     activeLayer, showWireframe, displacementScale, toWorld,
-    sosMarkers, fireBuildings, fireBurnTimes,
-    evacuationActive, showHeatmap,
+    sosMarkers, showHeatmap,
     activeTool, onSceneClick, satTex, zScale = 1, roadOpacity = 1
 }) => {
     const bldgs = useMemo(() => sceneObjects.filter(b => b.type === 'building'), [sceneObjects]);
@@ -904,14 +890,9 @@ const ExtractedCityLayer = ({
                 lowestBuilding = { wx, wz, h: scaledHeight };
             }
 
-            // Base color (when not in heatmap or fire mode)
+            // Base color (when not in relative height tint mode)
             let baseColor;
-            if (activeLayer === 'Slope Risk') {
-                const ratio = obj.height / maxH;
-                if (ratio > 0.6) baseColor = new THREE.Color('#ef4444');
-                else if (ratio > 0.3) baseColor = new THREE.Color('#f59e0b');
-                else baseColor = new THREE.Color('#10b981');
-            } else if (activeLayer === 'True Color') {
+            if (activeLayer === 'True Color') {
                 const t = obj.height / maxH;
                 const gray = 0.45 + t * 0.25;
                 baseColor = new THREE.Color(gray, gray, gray * 0.98);
@@ -924,19 +905,13 @@ const ExtractedCityLayer = ({
                 );
             }
 
-            const isBurning = fireBuildings.has(i);
-            const burnIntensity = fireBurnTimes.get(i) || 0;
-
             return (
                 <Building
                     key={`b-${i}`}
                     obj={obj}
-                    index={i}
                     scaledHeight={scaledHeight}
                     baseColor={baseColor}
                     showWireframe={showWireframe}
-                    isBurning={isBurning}
-                    burnIntensity={burnIntensity}
                     showHeatmap={showHeatmap}
                     maxH={maxH}
                     roofMap={satTex}
@@ -955,7 +930,7 @@ const ExtractedCityLayer = ({
                             fontSize: '10px', fontWeight: 'bold',
                             fontFamily: 'monospace', whiteSpace: 'nowrap',
                             border: '1px solid rgba(239,68,68,0.6)',
-                        }}>▲ HIGHEST POINT</div>
+                        }}>▲ HIGHEST (MODEL UNITS)</div>
                         <div style={{ width: '2px', height: '24px', background: 'rgba(239,68,68,0.7)' }} />
                     </div>
                 </Html>
@@ -971,7 +946,7 @@ const ExtractedCityLayer = ({
                             fontSize: '10px', fontWeight: 'bold',
                             fontFamily: 'monospace', whiteSpace: 'nowrap',
                             border: '1px solid rgba(16,185,129,0.6)',
-                        }}>▼ LOWEST POINT</div>
+                        }}>▼ LOWEST (MODEL UNITS)</div>
                         <div style={{ width: '2px', height: '24px', background: 'rgba(16,185,129,0.7)' }} />
                     </div>
                 </Html>
@@ -979,7 +954,7 @@ const ExtractedCityLayer = ({
         }
 
         return rendered;
-    }, [bldgs, maxH, minH, activeLayer, showWireframe, displacementScale, fireBuildings, fireBurnTimes, showHeatmap, satTex, toWorld]);
+    }, [bldgs, maxH, minH, activeLayer, showWireframe, showHeatmap, satTex, toWorld]);
 
     /* ─── Trees ─── */
     const treeMeshes = useMemo(() => {
@@ -1038,29 +1013,6 @@ const ExtractedCityLayer = ({
 
 
 
-    /* ─── Evacuation paths (from SOS markers to nearest map edge) ─── */
-    const evacuationPaths = useMemo(() => {
-        if (!evacuationActive || sosMarkers.length === 0) return [];
-
-        return sosMarkers.map((marker, i) => {
-            // Find nearest edge for the rally point
-            const edges = [
-                [500, 3, marker.z],     // +X edge
-                [-500, 3, marker.z],    // -X edge
-                [marker.x, 3, 500],     // +Z edge
-                [marker.x, 3, -500],    // -Z edge
-            ];
-            let nearest = edges[0];
-            let minDist = Infinity;
-            edges.forEach(e => {
-                const d = Math.sqrt((e[0] - marker.x) ** 2 + (e[2] - marker.z) ** 2);
-                if (d < minDist) { minDist = d; nearest = e; }
-            });
-
-            return { from: [marker.x, 3, marker.z], to: nearest, id: i };
-        });
-    }, [evacuationActive, sosMarkers]);
-
     return (
         <group>
             {/* Ground backdrop — kept well below the photo plane so the two
@@ -1082,22 +1034,9 @@ const ExtractedCityLayer = ({
             {buildingElements}
             {treeMeshes}
 
-            {/* SOS Markers */}
+            {/* SOS Markers (manual visual pins only) */}
             {sosMarkers.map((m, i) => (
                 <SOSBeacon key={`sos-${i}`} position={[m.x, 0, m.z]} id={i} />
-            ))}
-
-            {/* Fire particles */}
-            {fireBuildings.size > 0 && (
-                <FireParticles sceneObjects={sceneObjects} fireSet={fireBuildings} toWorld={toWorld} />
-            )}
-
-            {/* Evacuation paths */}
-            {evacuationPaths.map((path, i) => (
-                <React.Fragment key={`evac-${i}`}>
-                    <EvacuationPath from={path.from} to={path.to} />
-                    <EvacueeDots from={path.from} to={path.to} />
-                </React.Fragment>
             ))}
 
             {/* Click handler */}
@@ -1112,19 +1051,23 @@ const ExtractedCityLayer = ({
 export default function ThreeScene({
     rgbUrl, sceneObjects = [],
     isFlythrough, isFirstPerson = false, showDsm = false, dsmGrid = null, scaleMeta = null, showGrid, activeLayer, showWireframe, displacementScale = 30,
-    sosMarkers = [], fireBuildings = new Set(), fireBurnTimes = new Map(),
-    evacuationActive = false, showHeatmap = false,
+    sosMarkers = [], showHeatmap = false,
     activeTool = null, onSceneClick = () => {}, roadOpacity = 1, exportRef = null,
-    hazards = null, hazardCaveat = null
+    hazards = null, fireHazard = null, windHazard = null, hazardCaveat = null
 }) {
     const satTex = useSatelliteTexture(rgbUrl);
-    // Coherent units only when the horizontal scale is known: world units per metre.
-    const metersToWorld = scaleMeta && scaleMeta.horizontal_scale_known && scaleMeta.height_product === 'model_above_ground_m'
+    // Coherent display ratio only when the horizontal scale is known: world units per horizontal metre.
+    // Vertical heights remain model height units (metres not verified).
+    const isModelHeightProduct = scaleMeta && (
+        scaleMeta.height_product === 'model_height_units_unverified' ||
+        scaleMeta.height_product === 'model_above_ground_m'
+    );
+    const metersToWorld = scaleMeta && scaleMeta.horizontal_scale_known && isModelHeightProduct
         ? WORLD_SCALE / (scaleMeta.extent_x_m || scaleMeta.extent_m) : null;
     // True ground aspect (north-south extent / east-west extent) from independent x/y pixel sizes; 1 when unknown.
     const zScale = (scaleMeta && scaleMeta.horizontal_scale_known && scaleMeta.extent_y_m && scaleMeta.extent_x_m) ? scaleMeta.extent_y_m / scaleMeta.extent_x_m : 1;
     const toWorld = useCallback((h, maxH) => (metersToWorld
-        ? Math.max(0.3, h * metersToWorld)                       // true metres
+        ? Math.max(0.3, h * metersToWorld)                       // model height units scaled by horizontal mpp (metres not verified)
         : Math.max(4, (h / Math.max(maxH, 1)) * displacementScale)), // relative display only
     [metersToWorld, displacementScale]);
     // Surface heights in world units for walking on the textured view (same mapping as DsmTerrain).
@@ -1192,7 +1135,13 @@ export default function ThreeScene({
                 {hazards && hazards.routes && (
                     <RouteLines routes={hazards.routes} dsmGrid={dsmGrid} toWorld={toWorld} maxH={surfaceNorm} />
                 )}
-                {hazards && hazardCaveat && (
+                {fireHazard && (
+                    <FireOverlay fireHazard={fireHazard} dsmGrid={dsmGrid} toWorld={toWorld} maxH={surfaceNorm} />
+                )}
+                {windHazard && (
+                    <WindOverlay windHazard={windHazard} dsmGrid={dsmGrid} toWorld={toWorld} maxH={surfaceNorm} />
+                )}
+                {hazardCaveat && (
                     <Html position={[0, surfaceNorm * 1.6 + 260, -WORLD_SCALE * 0.42]} center distanceFactor={undefined} zIndexRange={[10, 0]}>
                         <div style={{
                             background: 'rgba(254, 243, 199, 0.95)', border: '2px solid #f59e0b',
@@ -1209,9 +1158,6 @@ export default function ThreeScene({
                     displacementScale={displacementScale}
                     toWorld={toWorld}
                     sosMarkers={sosMarkers}
-                    fireBuildings={fireBuildings}
-                    fireBurnTimes={fireBurnTimes}
-                    evacuationActive={evacuationActive}
                     showHeatmap={showHeatmap}
                     activeTool={activeTool}
                     onSceneClick={onSceneClick}

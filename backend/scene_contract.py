@@ -8,7 +8,7 @@ evacuation route all agree about where the ground is:
     building    uint8    1 where a building, else 0
     road        uint8    1 where a road, else 0
     fuel        uint8    one class per pixel (see FUEL)
-    mpp         float    metres per pixel
+    mpp         float    metres per pixel (1.0 grid placeholder when meta.mpp_status == "unknown")
 
 An .npz holds the arrays; a JSON sidecar holds the metadata; a GeoTIFF alongside
 holds the same fields as bands for the validation panel and for QGIS.
@@ -52,11 +52,11 @@ CLASS_TREE = 180
 CLASS_WATER = 120
 
 BAND_DESCRIPTIONS = {
-    "height": "above-ground height, metres (model estimate, see meta.unit_status)",
-    "bare_earth": "ground surface with buildings removed, metres above the model datum",
-    "building": "1 = building",
-    "road": "1 = road",
-    "fuel": "fuel class: 0 vegetation, 1 crop, 2 bare, 3 built, 4 water",
+    "height": "above-ground height in model height units (metres NOT verified; see meta.unit_status)",
+    "bare_earth": "ground surface with buildings and >3 m non-road obstructions removed, model height units (metres NOT verified), datum at 5th percentile; see meta.interpolated_fraction",
+    "building": "1 = building, 0 = not building (segmenter mask)",
+    "road": "1 = road, 0 = not road (see meta.road_arm_attribution)",
+    "fuel": "coarse rules-based fuel class (permanent; 6-class model closed at 0.452 vs 0.55): 0 vegetation, 1 crop, 2 bare, 3 built, 4 water",
 }
 
 
@@ -73,18 +73,19 @@ class Scene:
     # ---------- construction ----------
 
     @classmethod
-    def build(cls, height, class_arr=None, rgb=None, mpp=1.0, meta=None,
+    def build(cls, height, class_arr=None, rgb=None, mpp=None, meta=None,
               unit="metres_above_ground",
               unit_status="model height units; metres not independently verified"):
         """Assemble a scene from the model outputs.
 
-        height     float array, metres above ground (Aether's metric head output)
+        height     float array, model above-ground height units (metres not verified)
         class_arr  segmenter classes on the same grid, values as in the backend
                    (0 background, 90 building, 150 road, 30 ground, 60 low veg,
                    120 water, 180 tree). Optional: without it, buildings and roads
                    come out empty and the fuel map falls back to colour only.
-        rgb        uint8 HxWx3 image, used only for the provisional fuel guess
-        mpp        metres per pixel, supplied by the user
+        rgb        uint8 HxWx3 image (unstretched), used only for the coarse fuel rules
+        mpp        metres per pixel, or None / "unknown" when no scale is known.
+                   Non-finite, non-positive, or non-numeric declared values are rejected.
         """
         height = np.asarray(height, dtype=np.float32)
         if height.ndim != 2:
@@ -92,6 +93,8 @@ class Scene:
         shape = height.shape
         if class_arr is not None:
             class_arr = _match_shape(np.asarray(class_arr), shape)
+
+        mpp_val, mpp_status, scale_known, mpp_assumed, scale_status = _parse_mpp(mpp)
 
         building = np.zeros(shape, np.uint8)
         road = np.zeros(shape, np.uint8)
@@ -103,25 +106,32 @@ class Scene:
         bare_info = {}
         bare = estimate_bare_earth(height, building, road, vegetation=(fuel == FUEL_VEGETATION),
                                    info=bare_info)
+        interp_frac = float(bare_info.get("interpolated_fraction", 0.0))
 
         m = {
             "schema": SCHEMA_NAME,
             "schema_version": SCHEMA_VERSION,
-            "mpp": float(mpp),
+            "mpp": None if mpp_status == "unknown" else float(mpp_val),
+            "mpp_placeholder": float(mpp_val) if mpp_status == "unknown" else None,
+            "mpp_status": mpp_status,
+            "scale_known": bool(scale_known),
+            "mpp_assumed": bool(mpp_assumed),
             "shape": list(shape),
             "unit": unit,
             "unit_status": unit_status,
             "metric": bool(unit == "metres_above_ground"),
-            "scale_status": "assumed: metres per pixel supplied by the caller",
+            "scale_status": scale_status,
             "bare_earth_method": "datum set at the 5th percentile first, then a progressive morphological opening with buildings and everything non-road standing more than 3 m above that datum masked out, filled from the nearest remaining ground. Ground under canopy and under buildings is interpolated, not observed",
-            "fuel_method": "v1: building and road masks, canopy from height above 3 m, then colour for open ground",
-            "bare_earth_interpolated_pct": round(100 * bare_info.get("interpolated_fraction", 0.0), 1),
+            "fuel_method": "rules (permanent): building and road masks, canopy from height above 3 m, then colour for open ground. Six-class segmenter failed pre-registered bar (0.452 vs 0.55) and is closed",
+            "interpolated_fraction": interp_frac,
+            "bare_earth_interpolated_pct": round(100 * interp_frac, 1),
+            "road_arm_attribution": "unknown (segmenter returned combined mask without per-arm breakdown)",
             "has_classes": class_arr is not None,
             "has_rgb": rgb is not None,
         }
         m.update(meta or {})
         return cls(height=height, bare_earth=bare, building=building, road=road,
-                   fuel=fuel, mpp=float(mpp), meta=m)
+                   fuel=fuel, mpp=float(mpp_val), meta=m)
 
     # ---------- persistence ----------
 
@@ -140,7 +150,11 @@ class Scene:
         meta = dict(self.meta)
         meta.setdefault("schema", SCHEMA_NAME)
         meta["schema_version"] = SCHEMA_VERSION
-        meta["mpp"] = float(self.mpp)
+        if meta.get("mpp_status") == "unknown":
+            meta["mpp"] = None
+            meta["mpp_placeholder"] = float(self.mpp)
+        else:
+            meta["mpp"] = float(self.mpp)
         meta["shape"] = list(self.height.shape)
         with open(base + ".json", "w") as f:
             json.dump(meta, f, indent=1)
@@ -194,9 +208,16 @@ class Scene:
                 dst.write(arr, i)
                 dst.set_band_description(i, BAND_DESCRIPTIONS[name])
             dst.update_tags(schema=SCHEMA_NAME, schema_version=str(SCHEMA_VERSION),
-                            mpp=str(self.mpp),
+                            mpp=("unknown" if self.meta.get("mpp_status") == "unknown" else str(self.mpp)),
+                            mpp_status=str(self.meta.get("mpp_status", "assumed" if self.meta.get("mpp_assumed") else "declared_unverified")),
+                            scale_known=str(bool(self.meta.get("scale_known", not self.meta.get("mpp_assumed", False)))),
+                            mpp_assumed=str(bool(self.meta.get("mpp_assumed", False))),
+                            unit=str(self.meta.get("unit", "unknown")),
                             unit_status=self.meta.get("unit_status", ""),
-                            scale_status=self.meta.get("scale_status", ""))
+                            scale_status=self.meta.get("scale_status", ""),
+                            interpolated_fraction=str(self.meta.get("interpolated_fraction", "")),
+                            bare_earth_interpolated_pct=str(self.meta.get("bare_earth_interpolated_pct", "")),
+                            road_arm_attribution=str(self.meta.get("road_arm_attribution", "unknown")))
         return path
 
     # ---------- checks ----------
@@ -209,8 +230,11 @@ class Scene:
             arr = getattr(self, name)
             if arr.shape != shape:
                 problems.append(f"{name} shape {arr.shape} != height shape {shape}")
-        if not (self.mpp and self.mpp > 0):
-            problems.append(f"mpp must be positive, got {self.mpp}")
+        if (isinstance(self.mpp, bool)
+                or not isinstance(self.mpp, (int, float, np.number))
+                or not np.isfinite(float(self.mpp))
+                or float(self.mpp) <= 0):
+            problems.append(f"mpp must be a finite positive number, got {self.mpp}")
         if not np.isfinite(self.height).all():
             problems.append("height contains non-finite values")
         if not np.isfinite(self.bare_earth).all():
@@ -219,8 +243,8 @@ class Scene:
             arr = getattr(self, name)
             if arr.size and not np.isin(arr, (0, 1)).all():
                 problems.append(f"{name} is not binary")
-        if self.fuel.size and (self.fuel.max() > FUEL_WATER):
-            problems.append(f"fuel has values above {FUEL_WATER}")
+        if self.fuel.size and (int(self.fuel.min()) < 0 or int(self.fuel.max()) > FUEL_WATER):
+            problems.append(f"fuel has values outside 0..{FUEL_WATER}")
         if not self.meta.get("metric", True) and self.meta.get("unit"):
             problems.append(f"scene is in {self.meta['unit']}, not metres: hazards cannot run on it")
         # Ground cannot be above the surface it supports, allowing for model noise.
@@ -231,14 +255,31 @@ class Scene:
 
     def summary(self):
         h, w = self.height.shape
+        is_unknown_mpp = (self.meta.get("mpp_status") == "unknown")
+        mpp_assumed = bool(self.meta.get("mpp_assumed", is_unknown_mpp))
+        scale_known = bool(self.meta.get("scale_known", not mpp_assumed))
+        interp_frac = self.meta.get("interpolated_fraction")
+        if interp_frac is None and self.meta.get("bare_earth_interpolated_pct") is not None:
+            interp_frac = float(self.meta["bare_earth_interpolated_pct"]) / 100.0
         return {
+            "schema": SCHEMA_NAME,
+            "schema_version": int(self.meta.get("schema_version", SCHEMA_VERSION)),
             "unit": self.meta.get("unit", "unknown"),
+            "unit_status": self.meta.get("unit_status", "model height units; metres not verified"),
             "metric": bool(self.meta.get("metric", False)),
             "shape": [int(h), int(w)],
-            "mpp": float(self.mpp),
-            "extent_m": [float(w * self.mpp), float(h * self.mpp)],
+            "mpp": None if is_unknown_mpp else float(self.mpp),
+            "mpp_placeholder": float(self.mpp) if is_unknown_mpp else None,
+            "mpp_status": self.meta.get("mpp_status", "unknown" if is_unknown_mpp else ("assumed" if mpp_assumed else "declared_unverified")),
+            "scale_known": scale_known,
+            "mpp_assumed": mpp_assumed,
+            "scale_status": self.meta.get("scale_status", ""),
+            "extent_m": None if is_unknown_mpp else [float(w * self.mpp), float(h * self.mpp)],
             "height_min_max": [float(self.height.min()), float(self.height.max())],
             "bare_earth_min_max": [float(self.bare_earth.min()), float(self.bare_earth.max())],
+            "interpolated_fraction": (round(float(interp_frac), 4) if interp_frac is not None else None),
+            "bare_earth_interpolated_pct": self.meta.get("bare_earth_interpolated_pct"),
+            "road_arm_attribution": self.meta.get("road_arm_attribution", "unknown"),
             "building_fraction": float(self.building.mean()),
             "road_fraction": float(self.road.mean()),
             "fuel_fractions": {
@@ -250,6 +291,54 @@ class Scene:
 
 # ---------- helpers ----------
 
+def _parse_mpp(mpp):
+    """Validate mpp input. None / 'unknown' means no scale is known (uses 1.0 grid placeholder)."""
+    if mpp is None or (isinstance(mpp, str) and mpp.strip().lower() == "unknown"):
+        return (
+            1.0,
+            "unknown",
+            False,
+            True,
+            "unknown: no georeference or pixel size supplied (relative/display only; 1.0 grid placeholder is not metres)",
+        )
+    if isinstance(mpp, bool):
+        raise ValueError(f"mpp must be a finite positive number or 'unknown', got {mpp!r}")
+    try:
+        val = float(mpp)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"mpp must be a finite positive number or 'unknown', got {mpp!r}") from exc
+    if not np.isfinite(val) or val <= 0:
+        raise ValueError(f"mpp must be a finite positive number or 'unknown', got {mpp!r}")
+    return (
+        val,
+        "declared_unverified",
+        True,
+        False,
+        "declared: metres per pixel supplied by the caller (not independently verified)",
+    )
+
+
+def contrast_stretch_rgb(rgb, low=2.0, high=98.0):
+    """Per-image, per-channel percentile contrast stretch for the segmenter ONLY.
+
+    Per AETHER_PROJECT_BRIEF.md Section 2.1: the segmenter requires a 2-98 percentile
+    stretch per channel (without it, hazy/low-contrast Indian imagery yields nothing
+    usable). Do NOT pass the stretched image to the height model.
+    """
+    arr = np.asarray(rgb, dtype=np.float32)
+    if arr.ndim != 3 or arr.shape[2] < 3:
+        raise ValueError(f"expected HxWx3 RGB array, got shape {arr.shape}")
+    out = arr[..., :3].copy()
+    for c in range(3):
+        ch = out[..., c]
+        lo, hi = np.percentile(ch, [low, high])
+        if np.isfinite(lo) and np.isfinite(hi) and hi > lo:
+            out[..., c] = np.clip((ch - lo) * (255.0 / (hi - lo)), 0.0, 255.0)
+        else:
+            out[..., c] = np.clip(ch, 0.0, 255.0)
+    return out.astype(np.uint8)
+
+
 def _match_shape(arr, shape):
     if arr.shape == shape:
         return arr
@@ -258,8 +347,11 @@ def _match_shape(arr, shape):
 
 
 def guess_fuel(class_arr, rgb, shape, height=None, building=None, road=None):
-    """A fuel map from what one image can actually support. Phase 4 replaces it with a
-    trained six-class segmenter; until then this is rules, and it says so.
+    """Coarse rules-based fuel map from what one image can actually support.
+
+    This is permanent, not a placeholder: a trained six-class segmenter failed its
+    pre-registered bar (0.452 vs 0.55) and was closed, because fuel load is not
+    visible in an optical image.
 
     Order matters, because height is the strongest signal available:
       1. building mask  -> built

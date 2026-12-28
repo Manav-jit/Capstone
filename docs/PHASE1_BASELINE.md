@@ -1,5 +1,7 @@
 # Phase 1 baseline: Aether's height model scored against GAMUS
 
+> **Source of truth:** [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md). Heights remain **model height units, metres not verified** until a Month 2 experiment earns metric status.
+
 Measured 23 December 2026. This is the first honest number for the capstone: what the
 existing SIH26 height model actually does on tiles it has not been trained on. Nothing
 was retrained or tuned; the deployed `aether_height_dav2s.pt` checkpoint was run through
@@ -70,5 +72,4 @@ of per-tile averages.
   already looked at GAMUS DC test tiles during development. The set is not pristine.
 - GAMUS AGL includes canopy, so "height" here is surface height, not building height. A
   tree and a two-storey house are the same number.
-- The model output is still officially "model height units, metres not verified". These
-  numbers are what lets us stop saying that: on this set it is within 5 m MAE.
+- The model output remains officially **"model height units, metres not verified"**. Per [AETHER_PROJECT_BRIEF.md](../AETHER_PROJECT_BRIEF.md) Sections 4 and 7, a 4.96 m MAE / 7.87 m RMSE with +3.64 m low-ground bias and collapsing towers (`>30 m` bias `-11.39 m`, `r = -0.267`) does **not** earn verified metres. Treating these numbers as verified metres is closed unless a Month 2 experiment beats the reference RMSE or establishes a calibrated non-metric reduction.

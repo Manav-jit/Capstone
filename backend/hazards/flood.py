@@ -21,26 +21,35 @@ from scipy import ndimage
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scene_contract import Scene  # noqa: E402
+from hazards import scene_labels  # noqa: E402
 
 
 def flood_depth(scene, level_m):
-    """Depth raster in metres for one water level, flooded from the tile edge."""
+    """Depth raster (model height units; metres unverified) for one edge-connected water level."""
     if not scene.meta.get("metric", True):
         raise ValueError(
             "this scene is in relative model units, not metres (%s). A water level means nothing "
             "against it; run make_scene.py with the height weights present."
             % scene.meta.get("unit", "unknown"))
+    labels = scene_labels(scene)
+    meta = {
+        "is_scenario": True,
+        "scenario_label": "edge-connected what-if water level on estimated bare earth (not a prediction)",
+        **labels,
+    }
     ground = scene.bare_earth
     below = ground < level_m
     if not below.any():
-        return np.zeros_like(ground, np.float32), {"flooded_fraction": 0.0}
+        meta["flooded_fraction"] = 0.0
+        return np.zeros_like(ground, np.float32), meta
 
-    labels, n = ndimage.label(below)
-    edge = np.concatenate([labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]])
+    labels_cc, n = ndimage.label(below)
+    edge = np.concatenate([labels_cc[0, :], labels_cc[-1, :], labels_cc[:, 0], labels_cc[:, -1]])
     edge = edge[edge > 0]
-    connected = np.isin(labels, np.unique(edge)) & below
+    connected = np.isin(labels_cc, np.unique(edge)) & below
     depth = np.where(connected, level_m - ground, 0.0).astype(np.float32)
-    return depth, {"flooded_fraction": float(connected.mean())}
+    meta["flooded_fraction"] = float(connected.mean())
+    return depth, meta
 
 
 def suggest_levels(scene, targets=(0.05, 0.15, 0.35), iters=14):
@@ -59,10 +68,14 @@ def suggest_levels(scene, targets=(0.05, 0.15, 0.35), iters=14):
     applied to estimated heights, still a scenario, and any level can be set by hand. What it
     buys is that the first thing drawn shows a water edge instead of a lake or a dry tile.
     """
+    labels = scene_labels(scene)
     g = np.asarray(scene.bare_earth, np.float32)
     g = g[np.isfinite(g)]
     if g.size == 0 or not scene.meta.get("metric", True):
         return {"default_m": 0.6, "presets_m": [0.3, 0.6, 1.0], "top_m": None,
+                "is_scenario": True,
+                "scenario_label": "fallback fixed display presets (no metric ground surface)",
+                **labels,
                 "basis": "no metric ground surface in this scene; the fixed 0.3 / 0.6 / 1.0 m levels"}
 
     def flooded(level):
@@ -105,12 +118,17 @@ def suggest_levels(scene, targets=(0.05, 0.15, 0.35), iters=14):
         "first_visible_m": first_visible,
         "jump_points": jump,
         "top_m": round(top, 2),
+        "is_scenario": True,
+        "scenario_label": ("scene-derived display default (~%d%% target wet fraction on estimated "
+                           "bare earth; not a prediction)" % round(100 * targets[len(targets) // 2])),
+        **labels,
         "basis": ("each level is the height at which that share of this tile floods, solved on "
                   "the scene itself. A display default on estimated heights, not a forecast"),
     }
 
 
 def report(scene, depth, level_m):
+    labels = scene_labels(scene)
     d = depth
     wet = d > 0.05
     buildings = scene.building > 0
@@ -126,7 +144,13 @@ def report(scene, depth, level_m):
         "mean_depth_where_wet_m": round(float(d[wet].mean()), 2) if wet.any() else 0.0,
         "building_pixels_wet_pct": round(100 * affected / total_b, 1) if total_b else 0.0,
         "road_pixels_wet_pct": round(100 * float((wet & roads).sum()) / max(1, int(roads.sum())), 1),
-        "note": "edge-connected fill of the estimated bare-earth surface; a what-if, not a forecast",
+        "is_scenario": True,
+        "scenario_label": "chosen what-if water level on estimated bare earth (not a prediction or forecast)",
+        "areas_meaningful": labels["areas_and_times_meaningful"],
+        **labels,
+        "note": ("edge-connected fill of the estimated bare-earth surface; a chosen what-if "
+                 "scenario, not a prediction or forecast (on flat terrain wet extent can jump "
+                 "sharply between 5 and 10 cm)"),
     }
 
 
@@ -139,7 +163,8 @@ def main():
         depth, _ = flood_depth(scene, lvl)
         out.append(report(scene, depth, lvl))
     import json
-    print(json.dumps({"scene": sys.argv[1], "mpp": scene.mpp, "levels": out}, indent=1))
+    print(json.dumps({"scene": sys.argv[1], "mpp": scene.mpp, "is_scenario": True,
+                      **scene_labels(scene), "levels": out}, indent=1))
 
 
 if __name__ == "__main__":

@@ -14,6 +14,9 @@ Ground elevation is estimated from a coarse DEM (SRTM or any user DEM GeoTIFF):
   * Optional ground control points (row, col, elevation in the DEM's vertical datum) correct
     a constant vertical offset.
 Limits: no evaluation on real georeferenced data has been done yet; the datum is the DEM's.
+Runtime note (AETHER_PROJECT_BRIEF.md Section 1): external DEM downloads are forbidden
+at runtime and in the demo. `fetch_srtm_tile` is retained only for historical offline
+diagnostic scripts and must not be called by the live API.
 """
 import gzip
 import io

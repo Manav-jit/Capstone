@@ -1,0 +1,272 @@
+{
+  "experiment": "aether_seg_b0_india_exp2_roadarm",
+  "protocol": "training/PROTOCOL_seg_road_mumbai.md",
+  "repo": "Manav-jit/Capstone",
+  "branch_downloaded": "main",
+  "aligned_to_branch": "align/aether-project-brief",
+  "base_checkpoint": "aether_seg_b0_gamus.pt",
+  "hardware": {
+    "gpu_name": "Tesla T4",
+    "vram_gb": 14.56,
+    "cpu_count": 2,
+    "ram_total_gb": 12.67,
+    "ram_avail_gb_at_start": 10.02,
+    "ram_headroom_gb": 3.5,
+    "channels_last": true,
+    "tf32": true,
+    "cudnn_benchmark": true
+  },
+  "ram_cache": {
+    "mask_cache_count": 1016,
+    "mask_cache_mb": 204.7,
+    "rgb_cache_count": 1016,
+    "rgb_cache_gb": 4.8,
+    "val_cached": 102,
+    "train_cached": 914,
+    "train_cache_frac": 1.0
+  },
+  "run1_reference": {
+    "weights_file": "aether_seg_b0_india.pt",
+    "base_road_iou": 0.1408,
+    "ft_road_iou": 0.2951,
+    "road_iou_delta": 0.1543,
+    "base_centreline_hit_3px": 0.198,
+    "ft_centreline_hit_3px": 0.4599,
+    "centreline_hit_delta_pp": 26.19,
+    "base_building_pixel_share": 0.13864,
+    "ft_building_pixel_share": 0.00091,
+    "building_share_ratio": 0.0066,
+    "overall": "FAIL",
+    "deployed": false
+  },
+  "dataset_notice": "SpaceNet 5 Mumbai (public commercial-satellite road dataset; roads-only labels, no building GT). Confirm licence/submission policy against AETHER_PROJECT_BRIEF.md Section 3.",
+  "config": {
+    "AUTO_BATCH": true,
+    "TARGET_SAMPLES_PER_EPOCH": 1000,
+    "EPOCHS": 2,
+    "STEPS_PER_EPOCH": 63,
+    "BATCH": 16,
+    "EVAL_CHUNK": 32,
+    "CROP": 512,
+    "BASE_LR": 6e-05,
+    "LR": 0.00012,
+    "lr_scaling_rule": "min(1.8e-4, BASE_LR * sqrt(BATCH / 4))",
+    "WEIGHT_DECAY": 0.01,
+    "WARMUP_FRAC": 0.1,
+    "CLASS_WEIGHTS": [
+      1.0,
+      2.0,
+      1.5
+    ],
+    "DISTILL_LAMBDA": 2.0,
+    "BLDG_CONF_THRESH": 0.5,
+    "ROAD_WIDTH_M": 8.0,
+    "VAL_FRACTION": 0.1,
+    "AUG_PHOTOMETRIC": true,
+    "USE_CONTRAST_STRETCH": true,
+    "USE_CHANNELS_LAST": true,
+    "contrast_stretch_percentiles": [
+      2.0,
+      98.0
+    ],
+    "MAX_CHIPS": null,
+    "SEED": 0,
+    "n_train_chips": 914,
+    "n_val_chips": 102
+  },
+  "measured_gsd_m_per_px": 0.30612,
+  "road_buffer_width_px": 26,
+  "base": {
+    "metrics": {
+      "background": {
+        "precision": 0.9451,
+        "recall": 0.8418,
+        "iou": 0.8026,
+        "gt_px": 161656879,
+        "pred_px": 143994677
+      },
+      "road": {
+        "precision": 0.4183,
+        "recall": 0.175,
+        "iou": 0.1408,
+        "gt_px": 10723121,
+        "pred_px": 4486681
+      },
+      "building": null
+    },
+    "centreline_hit_3px": 0.198,
+    "building_pixel_share": 0.13864,
+    "building_components_per_chip_ge100px": 33.76,
+    "gpu_eval_seconds_total": 77.12
+  },
+  "arm_b": {
+    "weights_file": "aether_seg_b0_india_frozenbn.pt",
+    "head_classes": 3,
+    "drop_in_compatible": true,
+    "train_seconds": 152.8,
+    "peak_vram_gb": 7.2,
+    "gpu_eval_seconds_total": 77.28,
+    "freeze_checks": {
+      "bn_running_mean_exact": true,
+      "bn_running_var_exact": true,
+      "bn_weight_exact": true,
+      "bn_bias_exact": true,
+      "clf_row2_weight_exact": true,
+      "clf_row2_bias_exact": true,
+      "clf_row1_weight_delta_norm": 0.02239,
+      "mean_bldg_distill_mask_frac": 0.1509
+    },
+    "metrics": {
+      "background": {
+        "precision": 0.9547,
+        "recall": 0.8399,
+        "iou": 0.8078,
+        "gt_px": 161656879,
+        "pred_px": 142214363
+      },
+      "road": {
+        "precision": 0.5515,
+        "recall": 0.3308,
+        "iou": 0.2607,
+        "gt_px": 10723121,
+        "pred_px": 6430766
+      },
+      "building": null
+    },
+    "centreline_hit_3px": 0.3526,
+    "building_pixel_share": 0.13769,
+    "building_components_per_chip_ge100px": 33.41,
+    "building_agree_iou_vs_base": 0.8619,
+    "pre_registered_bar": {
+      "checks": {
+        "road_iou_delta": {
+          "value": 0.1199,
+          "threshold": ">= +0.05",
+          "passed": true
+        },
+        "centreline_hit_delta_pp": {
+          "value": 15.46,
+          "threshold": ">= +10.0 pp",
+          "passed": true
+        },
+        "building_share_ratio": {
+          "value": 0.9931,
+          "threshold": "0.85 .. 1.15",
+          "passed": true
+        },
+        "building_agree_iou_vs_base": {
+          "value": 0.8619,
+          "threshold": ">= 0.70",
+          "passed": true,
+          "note": "pseudo-building drift check vs frozen base, NOT GT building IoU"
+        }
+      },
+      "overall": "PASS"
+    }
+  },
+  "arm_a": {
+    "weights_file": "aether_seg_b0_india_roadonly.pt",
+    "head_classes": 2,
+    "drop_in_compatible": false,
+    "deployment_note": "2-class road-only head; requires owner-approved separate commit in backend/segmentation_model.py and < 30 s single-core CPU latency check.",
+    "train_seconds": 121.1,
+    "peak_vram_gb": 7.27,
+    "gpu_eval_seconds_total": 72.71,
+    "metrics": {
+      "background": {
+        "precision": 0.962,
+        "recall": 0.9775,
+        "iou": 0.9411,
+        "gt_px": 161656879,
+        "pred_px": 164261948
+      },
+      "road": {
+        "precision": 0.5514,
+        "recall": 0.4174,
+        "iou": 0.3116,
+        "gt_px": 10723121,
+        "pred_px": 8118052
+      },
+      "building": null
+    },
+    "centreline_hit_3px": 0.451,
+    "building_pixel_share_frozen_base": 0.13864,
+    "paired_bldg_ratio_after_road_override": 0.9822,
+    "pre_registered_bar": {
+      "checks": {
+        "road_iou_delta": {
+          "value": 0.1708,
+          "threshold": ">= +0.05",
+          "passed": true
+        },
+        "centreline_hit_delta_pp": {
+          "value": 25.3,
+          "threshold": ">= +10.0 pp",
+          "passed": true
+        },
+        "building_share_ratio": {
+          "value": 1.0,
+          "threshold": "== 1.00 (by construction)",
+          "passed": true
+        }
+      },
+      "overall": "PASS"
+    }
+  },
+  "deployed_path_subset_arm_b": {
+    "n_chips": 40,
+    "use_contrast_stretch": true,
+    "segmentation_model_branch": "main",
+    "results": {
+      "base": {
+        "metrics": {
+          "background": {
+            "precision": 0.9494,
+            "recall": 0.8609,
+            "iou": 0.8232,
+            "gt_px": 63590826,
+            "pred_px": 57664450
+          },
+          "road": {
+            "precision": 0.2695,
+            "recall": 0.1992,
+            "iou": 0.1294,
+            "gt_px": 4009174,
+            "pred_px": 2963831
+          },
+          "building": null
+        },
+        "gpu_eval_seconds_total": 650.58
+      },
+      "arm_b": {
+        "metrics": {
+          "background": {
+            "precision": 0.9563,
+            "recall": 0.8582,
+            "iou": 0.8258,
+            "gt_px": 63590826,
+            "pred_px": 57070759
+          },
+          "road": {
+            "precision": 0.3573,
+            "recall": 0.3152,
+            "iou": 0.2012,
+            "gt_px": 4009174,
+            "pred_px": 3536981
+          },
+          "building": null
+        },
+        "gpu_eval_seconds_total": 621.76
+      }
+    },
+    "note": "Arm A (2-class) is intentionally excluded from the 3-class deployed loader check. segmentation_model.py returns union mask only and forces ~4% pre-morphology road pixels."
+  },
+  "gamus_val": null,
+  "caveats": [
+    "Heights are untouched (aether_height_dav2s.pt); model height units, metres not verified.",
+    "Mumbai has no building ground truth; Arm B building_agree_iou_vs_base is a pseudo-building drift check against frozen base, NOT GT building IoU.",
+    "Village lanes sit at the resolution limit (~0.3-0.5 m/px); Mumbai arterials do not prove rural lane accuracy.",
+    "segmentation_model.py _road_mask returns only the union mask without learned-vs-ridge arm attribution.",
+    "GPU timings reported here do not verify the < 30 s single-core CPU target; benchmark locally before deploying."
+  ]
+}

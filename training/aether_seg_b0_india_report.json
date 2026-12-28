@@ -1,0 +1,161 @@
+{
+  "experiment": "aether_seg_b0_india_spacenet5_mumbai",
+  "weights_file": "aether_seg_b0_india.pt",
+  "base_checkpoint": "aether_seg_b0_gamus.pt",
+  "repo": "Manav-jit/Capstone",
+  "branch_downloaded": "main",
+  "aligned_to_branch": "align/aether-project-brief",
+  "dataset_notice": "SpaceNet 5 Mumbai (public commercial-satellite road dataset; roads-only labels, no building ground truth). Verify licence/submission policy against AETHER_PROJECT_BRIEF.md Section 3.",
+  "config": {
+    "EPOCHS": 2,
+    "STEPS_PER_EPOCH": 250,
+    "BATCH": 4,
+    "CROP": 512,
+    "LR": 6e-05,
+    "WEIGHT_DECAY": 0.01,
+    "WARMUP_FRAC": 0.1,
+    "CLASS_WEIGHTS": [
+      1.0,
+      2.0,
+      1.5
+    ],
+    "ROAD_WIDTH_M": 8.0,
+    "VAL_FRACTION": 0.1,
+    "IGNORE_BASE_BUILDINGS": true,
+    "USE_IGNORE": true,
+    "AUG_PHOTOMETRIC": true,
+    "USE_CONTRAST_STRETCH": true,
+    "contrast_stretch_percentiles": [
+      2.0,
+      98.0
+    ],
+    "MAX_CHIPS": null,
+    "SEED": 0,
+    "n_train_chips": 914,
+    "n_val_chips": 102
+  },
+  "measured_gsd_m_per_px": 0.30612,
+  "road_buffer_width_px": 26,
+  "model_only_mumbai_val": {
+    "base": {
+      "metrics": {
+        "background": {
+          "precision": 0.9451,
+          "recall": 0.8418,
+          "iou": 0.8026,
+          "gt_px": 161656879,
+          "pred_px": 143994643
+        },
+        "road": {
+          "precision": 0.4183,
+          "recall": 0.175,
+          "iou": 0.1408,
+          "gt_px": 10723121,
+          "pred_px": 4486587
+        },
+        "building": null
+      },
+      "centreline_hit_3px": 0.198,
+      "building_pixel_share": 0.13864,
+      "building_components_per_chip_ge100px": 33.76,
+      "eval_seconds": 92.6
+    },
+    "fine-tuned": {
+      "metrics": {
+        "background": {
+          "precision": 0.9622,
+          "recall": 0.9695,
+          "iou": 0.934,
+          "gt_px": 161656879,
+          "pred_px": 162875358
+        },
+        "road": {
+          "precision": 0.4892,
+          "recall": 0.4265,
+          "iou": 0.2951,
+          "gt_px": 10723121,
+          "pred_px": 9348099
+        },
+        "building": null
+      },
+      "centreline_hit_3px": 0.4599,
+      "building_pixel_share": 0.00091,
+      "building_components_per_chip_ge100px": 1.05,
+      "eval_seconds": 95.9
+    }
+  },
+  "deltas": {
+    "road_iou_delta": 0.1543,
+    "centreline_hit_delta_pp": 26.19,
+    "building_share_ratio": 0.0066
+  },
+  "pre_registered_bar": {
+    "checks": {
+      "road_iou_delta": {
+        "value": 0.1543,
+        "threshold": ">= +0.05",
+        "passed": true
+      },
+      "centreline_hit_delta_pp": {
+        "value": 26.19,
+        "threshold": ">= +10.0 pp",
+        "passed": true
+      },
+      "building_share_ratio": {
+        "value": 0.0066,
+        "threshold": "0.70 .. 1.50",
+        "passed": false
+      }
+    },
+    "overall": "FAIL"
+  },
+  "deployed_path_subset": {
+    "n_chips": 40,
+    "use_contrast_stretch": true,
+    "segmentation_model_branch": "main",
+    "metrics": {
+      "base": {
+        "background": {
+          "precision": 0.9494,
+          "recall": 0.8609,
+          "iou": 0.8232,
+          "gt_px": 63590826,
+          "pred_px": 57664450
+        },
+        "road": {
+          "precision": 0.2695,
+          "recall": 0.1992,
+          "iou": 0.1294,
+          "gt_px": 4009174,
+          "pred_px": 2963831
+        },
+        "building": null
+      },
+      "fine-tuned": {
+        "background": {
+          "precision": 0.961,
+          "recall": 0.9591,
+          "iou": 0.9232,
+          "gt_px": 63590826,
+          "pred_px": 63463216
+        },
+        "road": {
+          "precision": 0.3761,
+          "recall": 0.3833,
+          "iou": 0.2343,
+          "gt_px": 4009174,
+          "pred_px": 4086380
+        },
+        "building": null
+      }
+    },
+    "note": "segmentation_model.py returns union mask only (no learned-vs-ridge arm attribution) and forces ~4% pre-morphology road pixels via the 96th-percentile threshold."
+  },
+  "gamus_val": null,
+  "caveats": [
+    "Heights are untouched (aether_height_dav2s.pt); model height units, metres not verified.",
+    "Mumbai has no building ground truth; building_share_ratio is a collapse check, not accuracy.",
+    "Village lanes sit at the resolution limit (~0.3-0.5 m/px); Mumbai arterials do not prove rural lane accuracy.",
+    "segmentation_model.py _road_mask returns only the union mask without learned-vs-ridge arm attribution."
+  ]
+}

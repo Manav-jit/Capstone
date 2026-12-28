@@ -138,3 +138,16 @@ the level is a few decimetres over hundreds of metres, and the height model's er
 is metres. So the extent is illustrative, the level is a what-if, and a 20 cm change in the
 datum moves the answer more than any model improvement will. That is a property of monocular
 height on flat ground, not something the flood code can fix.
+
+### The sensitivity page
+
+`evaluation/flood_sensitivity_panel.py` renders one page: the same scene at three water levels
+across, with the ground datum shifted down, as computed, and up along the rows, the numbers
+printed on every cell. Regenerate it for any image, including a Punjab tile:
+
+    python evaluation/flood_sensitivity_panel.py --image tile.png --mpp 0.5 --out sensitivity.png
+
+On DC_03_26 a 20 cm shift in the datum moves the flooded share by up to 23 points at the same
+level: 46% of the tile wet at 0.3 m with the datum 20 cm down, 37% as computed, 23% with it 20 cm
+up. That is the answer to "how sensitive is this", and it is a property of monocular height on
+flat ground rather than of the flood code.

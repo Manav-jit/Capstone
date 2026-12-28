@@ -1,0 +1,61 @@
+{
+ "image": "/workspace/capstone/data/gamus/DC_03_26_RGB.h5",
+ "mpp": 0.33,
+ "cells": [
+  {
+   "level_m": 0.3,
+   "datum_shift_m": -0.2,
+   "wet_pct": 45.7,
+   "max_depth_m": 0.3
+  },
+  {
+   "level_m": 0.6,
+   "datum_shift_m": -0.2,
+   "wet_pct": 55.4,
+   "max_depth_m": 0.6
+  },
+  {
+   "level_m": 1.0,
+   "datum_shift_m": -0.2,
+   "wet_pct": 64.5,
+   "max_depth_m": 1.0
+  },
+  {
+   "level_m": 0.3,
+   "datum_shift_m": 0.0,
+   "wet_pct": 37.4,
+   "max_depth_m": 0.3
+  },
+  {
+   "level_m": 0.6,
+   "datum_shift_m": 0.0,
+   "wet_pct": 51.8,
+   "max_depth_m": 0.6
+  },
+  {
+   "level_m": 1.0,
+   "datum_shift_m": 0.0,
+   "wet_pct": 58.9,
+   "max_depth_m": 1.0
+  },
+  {
+   "level_m": 0.3,
+   "datum_shift_m": 0.2,
+   "wet_pct": 22.6,
+   "max_depth_m": 0.1
+  },
+  {
+   "level_m": 0.6,
+   "datum_shift_m": 0.2,
+   "wet_pct": 43.3,
+   "max_depth_m": 0.4
+  },
+  {
+   "level_m": 1.0,
+   "datum_shift_m": 0.2,
+   "wet_pct": 55.4,
+   "max_depth_m": 0.8
+  }
+ ],
+ "max_swing_points": 23.1
+}

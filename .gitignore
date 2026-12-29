@@ -18,8 +18,7 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Model weights: 63 MB, not in the repo. Copy them into backend/ before running.
-*.pt
+# Model weights: backend/*.pt are tracked via Git LFS (.gitattributes).
 *.pth
 *.ckpt
 *.onnx
